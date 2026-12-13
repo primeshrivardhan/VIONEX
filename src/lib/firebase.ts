@@ -1,6 +1,6 @@
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, signInAnonymously, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer, enableMultiTabIndexedDbPersistence, getDocs, getDocsFromCache, setLogLevel } from 'firebase/firestore';
+import { initializeFirestore, doc, getDocFromServer, enableMultiTabIndexedDbPersistence, getDocs, getDocsFromCache, setLogLevel } from 'firebase/firestore';
 import { getMessaging } from 'firebase/messaging';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -21,8 +21,8 @@ if (isFirebaseConfigured) {
       apiKey: resolvedApiKey
     });
     dbInstance = (firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)')
-      ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId)
-      : getFirestore(appInstance);
+      ? initializeFirestore(appInstance, { ignoreUndefinedProperties: true }, firebaseConfig.firestoreDatabaseId)
+      : initializeFirestore(appInstance, { ignoreUndefinedProperties: true });
     authInstance = getAuth(appInstance);
     
     // Suppress offline connection warnings

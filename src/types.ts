@@ -73,6 +73,8 @@ export interface Farmer {
   taluka: string;
   lat?: number;
   lon?: number;
+  address?: string;         // Clean formatted address (set by location capture)
+  locationAccuracy?: number; // GPS accuracy in metres at time of capture
   village: string;
   villageCode?: string; // Standardized village code for robust mapping
   crops: FarmerCropEntry[];

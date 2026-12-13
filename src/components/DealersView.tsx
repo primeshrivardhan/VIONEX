@@ -1,5 +1,5 @@
 import { safeJsonParse } from "../lib/safeJson";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Store, Search, Trash2, Edit, Phone, MapPin, Plus, Save, X, PhoneCall, MessageSquare, Send, FileText, Loader2, CheckCircle, Eye, History, Share2, Printer, Building2, User, Users, ChevronDown } from "lucide-react";
 import { Dealer } from "../types";
 import ConfirmationModal from "./ConfirmationModal";
@@ -7,6 +7,9 @@ import { motion, AnimatePresence } from "motion/react";
 import { MAHARASHTRA_DISTRICTS, getTalukasForDistrict, getVillagesForTaluka } from "../lib/maharashtra-locations";
 import { generateVillageCode } from "../hooks/useMasterLocations";
 import { getSmartLocation, reverseGeocodeWithFallback } from "../lib/geo-helper";
+import { startPreciseLocation } from "../lib/preciseLocation";
+import { matchLocationToForm, normalizeName, bestMatch } from "../lib/addressMatch";
+import { formatAddress, pickAreaAndPlace, toStoredCoord, toStoredPincode } from "../lib/addressFormat";
 import { HOSTING_URL } from "../lib/config";
 import { db } from "../lib/firebase";
 import { doc, setDoc } from "firebase/firestore";
@@ -200,6 +203,18 @@ export default function DealersView({
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+  const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
+  const [locationResult, setLocationResult] = useState<{
+    lat: number;
+    lng: number;
+    accuracyM: number;
+    fullAddress: string;
+    village: string;
+    warning?: string;
+    isOffline?: boolean;
+    isApproximate?: boolean;
+  } | null>(null);
+  const locationCancelRef = useRef<{ cancel: () => void } | null>(null);
   const [isManualVillage, setIsManualVillage] = useState(false);
 
   useEffect(() => {
@@ -251,159 +266,131 @@ export default function DealersView({
   }, [dealerToDelete]);
 
 
-  const autoDetectDealerLocation = async () => {
-    setIsDetectingLocation(true);
-    const loc = await getSmartLocation();
-    if (!loc) {
-      alert("लोकेशन शोधता आले नाही. GPS ऑन असल्याचे तपासा.");
-      setIsDetectingLocation(false);
-      return;
+  const autoDetectDealerLocation = () => {
+    if (locationCancelRef.current) {
+      locationCancelRef.current.cancel();
+      locationCancelRef.current = null;
     }
+    setIsDetectingLocation(true);
+    setLocationAccuracy(null);
 
-    const { latitude, longitude } = loc;
-    setFormData(prev => ({ ...prev, lat: latitude, lon: longitude }));
-    
-    try {
-      const geoData = await reverseGeocodeWithFallback(latitude, longitude);
-      if (!geoData) {
-        alert("लोकेशनवरून पत्ता शोधण्यात अडचण आली. कृपया मॅन्युअली पत्ता भरा (Could not resolve address from GPS. Please enter address manually).");
-        setFormData((prev) => ({
-          ...prev,
-          lat: latitude,
-          lon: longitude,
-        }));
-        return;
+    const handle = startPreciseLocation((result) => {
+      const { lat, lng, accuracyM, address, isOffline, isApproximate, isFinal } = result;
+      setLocationAccuracy(accuracyM);
+
+      const detectedVillage = address?.village || "";
+      const detectedTaluka = address?.taluka || "";
+      const detectedDistrict = address?.district || "";
+      const detectedPincode = address?.pincode || "";
+
+      // Build clean formatted address
+      let cleanAddress = "";
+      if (address) {
+        const rawAddr = (address as any)._raw || {};
+        const { area } = pickAreaAndPlace(rawAddr);
+        cleanAddress = formatAddress({
+          area,
+          place: address.village || address.taluka || "",
+          taluka: address.taluka,
+          district: address.district,
+          state: address.state,
+          pincode: address.pincode,
+        });
+        if (!cleanAddress && address.fullAddress) cleanAddress = address.fullAddress;
       }
 
-      const {
-        rawState,
-        rawDistrict,
-        rawTaluka,
-        rawVillage,
-        rawPincode,
-        addrValues,
-        displayName,
-        country,
-      } = geoData;
-
-      const cleanAndNormalize = (str: string): string => {
-        if (!str) return "";
-        return str.toLowerCase()
-          .replace(/\(.*\)/g, "")
-          .replace(/district|tehsil|taluka|taluk|subdistrict|division|village|town|city|state/g, "")
-          .replace(/[^a-z0-9]/g, "")
-          .trim();
+      const resCard = {
+        lat: toStoredCoord(lat),
+        lng: toStoredCoord(lng),
+        accuracyM,
+        fullAddress: cleanAddress,
+        village: detectedVillage,
+        isOffline,
+        isApproximate,
+        warning:
+          accuracyM > 200 && isFinal
+            ? `लोकेशन अचूक नाही (±${accuracyM} मी). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
+            : undefined,
       };
 
-      const isNameMatch = (nameA: string, nameB: string): boolean => {
-        if (!nameA || !nameB) return false;
-        const normA = cleanAndNormalize(nameA);
-        const normB = cleanAndNormalize(nameB);
-        if (!normA || !normB) return false;
-        
-        if (normA === normB) {
-          return true;
-        }
-        
-        if (normA.length >= 5 && normB.length >= 5) {
-          if (normA.includes(normB) || normB.includes(normA)) {
-            return true;
-          }
-        }
-        
-        return false;
-      };
+      setLocationResult(resCard);
 
-      // Check if it's Maharashtra
-      const isMaha = rawState.toLowerCase().includes("maharashtra") ||
-                     addrValues.some(v => v.toLowerCase().includes("maharashtra")) ||
-                     MAHARASHTRA_DISTRICTS.some(d => isNameMatch(d, rawDistrict));
+      // Always save coordinates and formatted address on dealer
+      setFormData((prev) => ({
+        ...prev,
+        lat: toStoredCoord(lat),
+        lon: toStoredCoord(lng),
+        address: cleanAddress || prev.address,
+      }));
 
-      let finalState = "Other";
-      let finalDistrict = "";
-      let finalTaluka = "";
-      let finalVillage = "";
-      let setManual = true;
+      if (isFinal) setIsDetectingLocation(false);
+
+      // Accuracy gate: skip dropdown field updates if accuracy > 200m
+      if (accuracyM > 200) return;
+      if (!address) return;
+
+      const isMaha =
+        !address.state ||
+        address.state.toLowerCase().includes("maharashtra") ||
+        MAHARASHTRA_DISTRICTS.some((d) => normalizeName(d) === normalizeName(detectedDistrict));
+
+      const finalState = isMaha ? "Maharashtra" : address.state || "Maharashtra";
+      let finalDist = formData.district;
 
       if (isMaha) {
-        finalState = "Maharashtra";
-
-        // 1. Find matched district
-        let matchedDist = MAHARASHTRA_DISTRICTS.find(d => isNameMatch(d, rawDistrict));
-        if (!matchedDist) {
-          matchedDist = MAHARASHTRA_DISTRICTS.find(d => addrValues.some(val => isNameMatch(d, val)));
+        if (detectedDistrict) {
+          const matchedDist =
+            MAHARASHTRA_DISTRICTS.find((d) => normalizeName(d) === normalizeName(detectedDistrict)) ||
+            bestMatch(detectedDistrict, MAHARASHTRA_DISTRICTS, 2);
+          if (matchedDist) finalDist = matchedDist;
         }
-        finalDistrict = matchedDist || rawDistrict || "Yavatmal";
+        if (!finalDist && MAHARASHTRA_DISTRICTS.length > 0) finalDist = "Sangli";
 
-        // 2. Find matched taluka
-        const talukas = getTalukasForDistrict(finalDistrict);
-        let matchedTal = talukas.find(t => isNameMatch(t, rawTaluka));
-        if (!matchedTal) {
-          matchedTal = talukas.find(t => addrValues.some(val => isNameMatch(t, val)));
-        }
-        finalTaluka = matchedTal || rawTaluka || "";
-
-        // 3. Find matched village
-        if (finalTaluka) {
-          const villages = getVillagesForTaluka(finalTaluka);
-          
-          // Prioritize rawVillage (from address.village, hamlet, etc.)
-          let matchedVill = villages.find(v => isNameMatch(v, rawVillage));
-          
-          if (matchedVill) {
-            finalVillage = matchedVill;
-            setManual = false;
-          } else {
-            // Fallback: check other address fields, but avoid aggressive matching
-            const exactVill = villages.find(v => {
-              const normV = cleanAndNormalize(v);
-              return addrValues.some(val => cleanAndNormalize(val) === normV);
-            });
-            
-            if (exactVill) {
-              finalVillage = exactVill;
-              setManual = false;
-            } else {
-              finalVillage = rawVillage;
-              setManual = true;
-            }
+        const talukaOptions = finalDist ? getTalukasForDistrict(finalDist) : [];
+        const locationMatch = matchLocationToForm(
+          { village: detectedVillage, taluka: detectedTaluka, district: finalDist },
+          {
+            talukaOptions,
+            villageOptionsByTaluka: (tal) => getVillagesForTaluka(tal),
           }
-        } else {
-          finalVillage = rawVillage;
-          setManual = true;
-        }
-      } else {
-        finalState = rawState || "Other";
-        finalDistrict = rawDistrict;
-        finalTaluka = rawTaluka;
-        finalVillage = rawVillage;
-        setManual = true;
-      }
+        );
 
-      setIsManualVillage(setManual);
-      setFormData((prev) => ({
-        ...prev,
-        lat: latitude,
-        lon: longitude,
-        address: displayName,
-        state: finalState,
-        district: finalDistrict,
-        taluka: finalTaluka,
-        village: finalVillage,
-        pincode: rawPincode,
-        country: (country === "India") ? "India" : (country || prev.country),
-      }));
-    } catch (error) {
-      console.error("Geocoding error:", error);
-      alert("लोकेशनवरून पत्ता शोधण्यात अडचण आली. कृपया मॅन्युअली पत्ता भरा (Could not resolve address from GPS. Please enter address manually).");
-      setFormData((prev) => ({
-        ...prev,
-        lat: latitude,
-        lon: longitude,
-      }));
-    } finally {
-      setIsDetectingLocation(false);
-    }
+        const newTaluka = locationMatch.taluka || formData.taluka;
+        const newVillage = locationMatch.isOtherVillage
+          ? locationMatch.detectedVillage
+          : locationMatch.village || formData.village;
+
+        setIsManualVillage(locationMatch.isOtherVillage);
+
+        setFormData((prev) => ({
+          ...prev,
+          lat: toStoredCoord(lat),
+          lon: toStoredCoord(lng),
+          address: cleanAddress || prev.address,
+          state: finalState,
+          district: finalDist || prev.district,
+          taluka: newTaluka || prev.taluka,
+          village: newVillage || prev.village,
+          pincode: toStoredPincode(detectedPincode) || prev.pincode,
+          country: address.countryCode === "in" || !address.countryCode ? "India" : prev.country,
+        }));
+      } else {
+        setFormData((prev) => ({
+          ...prev,
+          lat: toStoredCoord(lat),
+          lon: toStoredCoord(lng),
+          address: cleanAddress || prev.address,
+          state: finalState,
+          district: detectedDistrict || prev.district,
+          taluka: detectedTaluka || prev.taluka,
+          village: detectedVillage || prev.village,
+          pincode: toStoredPincode(detectedPincode) || prev.pincode,
+        }));
+        setIsManualVillage(true);
+      }
+    });
+
+    locationCancelRef.current = handle;
   };
 
   const filteredDealers = dealers.filter((d) => {
@@ -1100,7 +1087,7 @@ export default function DealersView({
                     </div>
                   </div>
 
-                  {/* Current GPS Location Button */}
+                  {/* Current GPS Location Button & Result Card */}
                   <div>
                     <button
                       type="button"
@@ -1108,16 +1095,123 @@ export default function DealersView({
                       disabled={isDetectingLocation}
                       className="w-full flex items-center justify-center gap-2 text-xs font-bold text-[#4c35de] bg-indigo-50/70 hover:bg-indigo-100/80 border border-indigo-100 rounded-xl py-2.5 transition disabled:opacity-50 cursor-pointer"
                     >
-                      <MapPin className="w-4 h-4 text-[#4c35de]" />
-                      {isDetectingLocation ? "Detecting Location..." : "Current GPS Location"}
+                      {isDetectingLocation ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-[#4c35de] border-t-transparent rounded-full animate-spin" />
+                          <span>
+                            {`लोकेशन शोधत आहे… ${locationAccuracy ? `±${locationAccuracy} मी` : ""}`}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <MapPin className="w-4 h-4 text-[#4c35de]" />
+                          <span>Use My Location (माझे अचूक लोकेशन वापरा)</span>
+                        </>
+                      )}
                     </button>
-                    {formData.lat && formData.lon && (
-                      <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-800 font-bold text-center">
-                        <p className="mb-0.5">📍 Current GPS Location</p>
-                        {formData.address && <p className="mb-0.5 text-emerald-900 font-medium">{formData.address}</p>}
-                        <p className="font-mono text-emerald-700">
-                          Lat: {formData.lat.toFixed(6)}, Lon: {formData.lon.toFixed(6)}
-                        </p>
+
+                    {(locationResult || (formData.lat && formData.lon)) && (
+                      <div
+                        className={`mt-2 p-2.5 rounded-xl text-[11px] font-bold border transition-all ${
+                          locationResult?.warning
+                            ? "bg-amber-50 border-amber-200 text-amber-900"
+                            : "bg-emerald-50 border-emerald-200 text-emerald-900"
+                        }`}
+                      >
+                        {locationResult?.warning ? (
+                          <div className="space-y-1.5">
+                            <div className="flex items-start gap-1.5 text-amber-800 font-bold">
+                              <span>⚠️</span>
+                              <span>{locationResult.warning}</span>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={autoDetectDealerLocation}
+                                disabled={isDetectingLocation}
+                                className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                पुन्हा प्रयत्न करा
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLocationResult(null)}
+                                className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                हटवा
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-1 text-left">
+                            <div className="flex items-center justify-between border-b border-emerald-200/60 pb-1">
+                              <span className="flex items-center gap-1 font-bold" style={{ color: locationResult?.isApproximate ? '#92400e' : '#022c22' }}>
+                                <span>📍</span>
+                                {locationResult?.isApproximate
+                                  ? 'अंदाजे लोकेशन (Approx location)'
+                                  : 'अचूक GPS लोकेशन (Accurate GPS)'}
+                                {locationResult?.isApproximate && (
+                                  <span className="ml-1 px-1 py-0.5 bg-amber-200 text-amber-800 rounded text-[9px] font-bold">APPROX</span>
+                                )}
+                              </span>
+                              {locationResult?.accuracyM != null && (
+                                <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${locationResult?.isApproximate ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                  ±{locationResult.accuracyM} मी
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="font-mono text-emerald-700 text-[10px] pt-0.5">
+                              Lat: {formData.lat?.toFixed(6)}, Lon: {formData.lon?.toFixed(6)}
+                            </div>
+
+                            {(locationResult?.village || formData.village) && (
+                              <div className="text-[10px] font-semibold text-emerald-900">
+                                गाव (Village): {locationResult?.village || formData.village}
+                              </div>
+                            )}
+
+                            {(formData.address || locationResult?.fullAddress) && (
+                              <div className="text-[10px] text-emerald-950 font-normal leading-tight pt-0.5">
+                                पत्ता (Address): {formData.address || locationResult?.fullAddress}
+                              </div>
+                            )}
+
+                            {formData.lat != null && formData.lon != null && (
+                              <div className="pt-0.5">
+                                <a
+                                  href={`https://www.google.com/maps?q=${formData.lat},${formData.lon}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] text-blue-600 underline"
+                                >
+                                  🗺 नकाशावर पहा / View on map
+                                </a>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-end gap-2 pt-1 border-t border-emerald-200/50 mt-1">
+                              <button
+                                type="button"
+                                onClick={autoDetectDealerLocation}
+                                disabled={isDetectingLocation}
+                                className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                पुन्हा शोधा
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLocationResult(null);
+                                  setFormData((prev) => ({ ...prev, lat: undefined, lon: undefined, address: "" }));
+                                }}
+                                className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                काढून टाका
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

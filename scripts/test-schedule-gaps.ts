@@ -2,8 +2,8 @@
 // Run with: npx tsx scripts/test-schedule-gaps.ts
 // No Firebase, no network, no external dependencies beyond the src lib.
 
-import { computeGap, buildSheetRows } from '../vionex/src/lib/scheduleGaps.js';
-import { planPages } from '../vionex/src/lib/sheetPagination.js';
+import { computeGap, buildSheetRows } from '../src/lib/scheduleGaps.js';
+import { planPages } from '../src/lib/sheetPagination.js';
 
 let pass = 0;
 let fail = 0;

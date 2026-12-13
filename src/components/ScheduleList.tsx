@@ -38,6 +38,7 @@ import {
   scheduleToCalendarEvent,
   downloadIcsFile,
 } from "../lib/calendarExport";
+import CopyScheduleModal from "./CopyScheduleModal";
 
 interface Product {
   brandName: string;
@@ -147,6 +148,11 @@ interface ScheduleListProps {
   onDeleteSchedule: (index: number) => void;
   permissions?: UserPermissions;
   language?: "mr" | "en";
+  onSaveCopy?: (
+    records: any[],
+    onProgress?: (done: number, total: number) => void,
+    timeoutMs?: number,
+  ) => Promise<import("../lib/copySchedulePlan").CopySaveResult>;
 }
 
 export default function ScheduleList({
@@ -158,9 +164,15 @@ export default function ScheduleList({
   onEditSchedule,
   onDeleteSchedule,
   permissions,
-  language = "mr"
+  language = "mr",
+  onSaveCopy,
 }: ScheduleListProps) {
   const isEn = language === "en";
+
+  // ── Copy schedule modal state ─────────────────────────────────────────────
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [copySourceEntries, setCopySourceEntries] = useState<any[]>([]);
+
   const [selectedFarmerId, setSelectedFarmerId] = useState(() => {
     if (isFarmerView && farmers.length > 0) {
       return farmers[0].id || farmers[0].mobile || "";
@@ -1235,7 +1247,21 @@ export default function ScheduleList({
         {selectedFarmerId && activePlot && (
           <div className="space-y-4 pt-4 pb-12">
             {sortedSchedules.length > 0 && (
-              <div className="flex justify-end items-center px-1">
+              <div className="flex justify-end items-center gap-2 px-1">
+                {!isFarmerView && permissions?.schedules !== false && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCopySourceEntries(sortedSchedules);
+                      setCopyModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                    title={isEn ? "Copy whole schedule to others" : "संपूर्ण वेळापत्रक इतरांना कॉपी करा"}
+                  >
+                    <Copy className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isEn ? "Copy to others" : "इतरांना कॉपी करा"}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleDownloadVisibleIcs}
@@ -1453,13 +1479,24 @@ export default function ScheduleList({
                                   <div className="flex gap-0.5 items-center">
                                     {permissions?.schedules !== false && (
                                       <button
-                                        onClick={() =>
-                                          onEditSchedule(originalIndex)
-                                        }
+                                        onClick={() => onEditSchedule(originalIndex)}
                                         className="p-1 hover:bg-slate-100 rounded text-blue-500 transition-colors cursor-pointer"
                                         title="बदला"
                                       >
                                         <Edit className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {permissions?.schedules !== false && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCopySourceEntries([schedule]);
+                                          setCopyModalOpen(true);
+                                        }}
+                                        className="p-1 hover:bg-slate-100 rounded text-emerald-500 transition-colors cursor-pointer"
+                                        title={isEn ? "Copy to others" : "इतरांना कॉपी करा"}
+                                      >
+                                        <Copy className="w-3.5 h-3.5" />
                                       </button>
                                     )}
                                     {(permissions?.canCancel !== false) && (
@@ -1805,6 +1842,27 @@ export default function ScheduleList({
           dealer={linkedDealer}
           language={language}
           onClose={() => setPreviewModalOpen(false)}
+        />
+      )}
+
+      {copyModalOpen && activeFarmer && activePlot && (
+        <CopyScheduleModal
+          sourceEntries={copySourceEntries}
+          sourceFarmerId={activeFarmer.id || activeFarmer.mobile}
+          sourceCropId={activePlot.cropId}
+          sourceCropName={activePlot.cropName}
+          sourcePlantationDate={activeCropMeta?.plantationDate || activeCropMeta?.sowingDate}
+          farmers={farmers}
+          allSchedules={schedules}
+          onConfirm={async (records, onProgress) => {
+            if (onSaveCopy) {
+              return await onSaveCopy(records, onProgress);
+            }
+            return { created: [], failed: [], pending: [] };
+          }}
+          onClose={() => setCopyModalOpen(false)}
+          language={language}
+          permissions={permissions}
         />
       )}
     </div>

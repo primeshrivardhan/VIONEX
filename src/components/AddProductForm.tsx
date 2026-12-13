@@ -1,12 +1,20 @@
 import { safeJsonParse } from "../lib/safeJson";
 import React, { useState } from "react";
-import { ArrowLeft, Save, Trash2, Search, Loader2 } from "lucide-react";
+import { ArrowLeft, Save, Trash2, Search, Loader2, CheckCircle, AlertTriangle, ExternalLink } from "lucide-react";
 import { PRESEEDED_PRODUCTS } from "../lib/preseeded-products";
 import { saveItem, syncCollection } from "../lib/data-sync";
 import { translateDoseToEnglish, translateMarathiToEnglish, standardizeCategory } from "../lib/utils";
 import { standardizeCompanyName } from "../lib/company-helper";
 import { getApiUrl, getAuthHeaders } from "../lib/config";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
+import {
+  isOfficialSource,
+  toProductFormValues,
+  findDuplicate,
+  groupByCompany,
+  groupByCategory,
+  normalizeSearchQuery,
+} from "../lib/productAutofill";
 
 
 const CATALOG_PRODUCTS: any[] = [];
@@ -571,6 +579,17 @@ export default function AddProductForm({
   const [isWaking, setIsWaking] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [submitError, setSubmitError] = useState("");
+  // ── NEW: Live Product UI state ──────────────────────────────────────────────
+  const [autofillSuccess, setAutofillSuccess] = useState("");      // green toast text
+  const [filterCompany, setFilterCompany] = useState("All");        // company filter chip
+  const [filterCategory, setFilterCategory] = useState("All");     // category filter chip
+  const [showAllResults, setShowAllResults] = useState(false);      // "Show All" toggle
+
+  // Quick-search chips (Product keywords)
+  const QUICK_CHIPS = ["DAP", "10:26:26", "Urea", "Nano Urea", "24:24:0", "0:52:34", "13:0:45"];
+  // Company chips
+  const COMPANY_CHIPS = ["Bayer", "Syngenta", "FMC", "UPL", "BASF", "Dhanuka", "Sumitomo", "IFFCO"];
+  // ────────────────────────────────────────────────────────────────────────────
 
 
   const [formData, setFormData] = useState({
@@ -921,6 +940,9 @@ export default function AddProductForm({
     setSearchError("");
     setShowSuggestions(true);
     setIsSearchedOnline(false);
+    setFilterCompany("All");
+    setFilterCategory("All");
+    setShowAllResults(false);
 
     const maxRetries = 1;
 
@@ -1057,6 +1079,68 @@ export default function AddProductForm({
     setIsSearchedOnline(false);
   };
 
+  // ── NEW: AutoFill handler ────────────────────────────────────────────────────
+  /**
+   * AutoFill — fills form fields from a search result card.
+   * - Checks for duplicate brand name in existing products.
+   * - If form already has content, asks for confirmation before replacing.
+   * - Shows green success toast. Never saves automatically.
+   */
+  const handleAutofill = (searchResult: any) => {
+    const values = toProductFormValues(searchResult);
+    const official = isOfficialSource(searchResult?.sourceUrl || "");
+
+    // 1. Duplicate guard
+    const dup = findDuplicate(products, values.brandName);
+    if (dup) {
+      const confirmed = window.confirm(
+        `"${values.brandName}" हे उत्पादन आधीच डेटाबेसमध्ये आहे!\n\n` +
+        `This product already exists. Do you still want to fill the form with these details? ` +
+        `(This will NOT overwrite the existing product — only fill the form for review.)`
+      );
+      if (!confirmed) return;
+    }
+
+    // 2. Warn if form already has typed content
+    const formHasContent = formData.brandName.trim() || formData.companyName.trim() || formData.composition.trim();
+    if (formHasContent) {
+      const replace = window.confirm(
+        `फॉर्ममधील माहिती बदलायची का?\nReplace what is already in the form with "${values.brandName}" details?`
+      );
+      if (!replace) return;
+    }
+
+    // 3. Fill form — map N/A doses to empty string so user can still type
+    const dose = (v: string) => (v === "N/A" ? "" : v);
+    setFormData((prev) => ({
+      ...prev,
+      brandName: values.brandName || prev.brandName,
+      marathiName: values.marathiName || prev.marathiName,
+      companyName: values.companyName || prev.companyName,
+      category: values.category || prev.category,
+      composition: values.composition || prev.composition,
+      compositionEnglish: values.compositionEnglish || prev.compositionEnglish,
+      modeOfAction: values.modeOfAction || prev.modeOfAction,
+      doseSpray: dose(values.doseSpray),
+      doseDrip: dose(values.doseDrip),
+      doseDrenching: dose(values.doseDrenching),
+      doseBasal: dose(values.doseBasal),
+      targetCrops: values.targetCrops || prev.targetCrops,
+      targetPests: values.targetPests || prev.targetPests,
+    }));
+
+    // 4. Success toast
+    const toastMsg = official
+      ? `✅ "${values.brandName}" ची अधिकृत माहिती भरली गेली! / Official details auto-filled successfully!`
+      : `ℹ️ "${values.brandName}" ची माहिती भरली — कृपया लेबलशी पडताळा / Details filled — please check against the product label.`;
+    setAutofillSuccess(toastMsg);
+    setTimeout(() => setAutofillSuccess(""), 5000);
+
+    // Close suggestions panel
+    setShowSuggestions(false);
+  };
+  // ────────────────────────────────────────────────────────────────────────────
+
 
   return (
     <div className="w-full h-full bg-white flex flex-col relative z-50">
@@ -1086,18 +1170,53 @@ export default function AddProductForm({
           </div>
         )}
 
-        {/* Search Section */}
+        {/* Search Section — ONLINE SEARCH & AUTO-FILL */}
         <div className="bg-white p-3 rounded-xl border border-blue-200 shadow-sm relative z-20">
-          <label className="block text-[10px] font-bold text-slate-600 mb-1">
-            उत्पादन किंवा कंपनीचे नाव शोधा (Search Product/Company)
-          </label>
+          {/* Section header */}
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-[10px] font-bold text-blue-700 uppercase tracking-wide">
+              🔍 Online Search &amp; Auto-Fill / ऑनलाइन शोध आणि ऑटो-फिल
+            </p>
+          </div>
+
+          {/* AutoFill success toast */}
+          {autofillSuccess && (
+            <div className="bg-green-50 border border-green-200 text-green-800 p-2 rounded text-xs font-bold mb-2 flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 shrink-0" />
+              {autofillSuccess}
+            </div>
+          )}
+
+          {/* Quick-chips (crop-protection keywords) */}
+          <div className="flex flex-wrap gap-1 mb-2">
+            {QUICK_CHIPS.map(chip => (
+              <button key={chip} type="button"
+                onClick={() => { setSearchTerm(chip); setIsSearchedOnline(false); setShowSuggestions(true); setTimeout(() => handleOnlineSearch(), 50); }}
+                className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] rounded-full border border-blue-200 hover:bg-blue-100 transition font-medium">
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          {/* Company chips */}
+          <div className="flex flex-wrap gap-1 mb-2">
+            {COMPANY_CHIPS.map(co => (
+              <button key={co} type="button"
+                onClick={() => { setSearchTerm(co); setIsSearchedOnline(false); setShowSuggestions(true); setTimeout(() => handleOnlineSearch(), 50); }}
+                className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] rounded-full border border-slate-200 hover:bg-slate-200 transition font-medium">
+                {co}
+              </button>
+            ))}
+          </div>
+
+          {/* Search input + button */}
           <div className="flex gap-2">
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-2 w-4 h-4 text-slate-400" />
               <input
                 type="text"
                 className="w-full pl-8 pr-2 py-1.5 rounded border border-slate-200 text-xs focus:ring-1 focus:ring-blue-500 outline-none"
-                placeholder="उदा. कोराजन, Syngenta, Coragen..."
+                placeholder="उदा. DAP, 10:26:26, Urea, Coragen, Syngenta…"
                 value={searchTerm}
                 onChange={(e) => {
                   setSearchTerm(e.target.value);
@@ -1126,37 +1245,39 @@ export default function AddProductForm({
               {isSearching ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                "ऑनलाईन शोधा"
+                "Search"
               )}
             </button>
           </div>
 
-          {/* Suggestions Dropdown */}
+          {/* Results / Suggestions Dropdown */}
           {showSuggestions && searchTerm && (
-            <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-80 overflow-y-auto z-50 animate-in fade-in slide-in-from-top-1 duration-150">
+            <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-[480px] overflow-y-auto z-50 animate-in fade-in slide-in-from-top-1 duration-150">
+
+              {/* Loading state */}
               {isSearching && (
                 <div className="p-3 bg-blue-50/70 border-b border-blue-100 flex flex-col items-center justify-center gap-1 text-slate-600">
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
                     <p className="text-[11px] font-medium">
-                      वेबवरून अतिरिक्त माहिती शोधत आहे... (Searching online)
+                      Searching official sources &amp; database, please wait… / अधिकृत स्रोतांमध्ये शोध सुरू आहे, कृपया थांबा…
                     </p>
                   </div>
                   {isWaking && (
                     <p className="text-[10px] text-slate-500 text-center">
-                      सर्व्हर सुरू होत आहे, यास एक मिनिट लागू शकतो<br />
+                      सर्व्हर सुरू होत आहे, 30–50 सेकंद लागू शकतात<br />
                       <span className="text-[9px] text-slate-400 font-sans">
-                        (Server is waking up, this can take up to a minute)
+                        (Server is waking up, this can take 30–50 seconds)
                       </span>
                     </p>
                   )}
                 </div>
               )}
 
-              {/* Online Search Error (or Quota notice) rendered as a supportive alert, NOT a critical stop */}
+              {/* Error with Retry */}
               {!isSearching && searchError && onlineResults.length === 0 && (
                 <div className="p-3 bg-amber-50 border-b border-amber-100 text-amber-800 text-[11px] font-medium leading-relaxed flex items-center justify-between gap-2">
-                  <span>⚠️ {searchError}</span>
+                  <span className="flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {searchError}</span>
                   <button
                     type="button"
                     onClick={() => handleOnlineSearch()}
@@ -1167,87 +1288,173 @@ export default function AddProductForm({
                 </div>
               )}
 
-              {/* Display Merged Unified Results (Local + Online) */}
-              {(onlineResults.length > 0 || localSuggestions.length > 0) ? (
-                <div>
-                  <p className="text-[10px] text-blue-800 font-bold bg-blue-50 px-3 py-1.5 font-sans border-b border-blue-100 flex justify-between items-center">
-                    <span className="flex items-center gap-1">
-                      {isSearching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
-                      {searchTerm.toLowerCase().includes(formData.companyName.toLowerCase()) && formData.companyName.length > 2 
-                        ? `${formData.companyName} ची उत्पादने (Products)` 
-                        : "शोध निकाल (Search Results)"
-                      }
-                    </span>
-                    <span className="text-emerald-700 font-sans">({onlineResults.length + localSuggestions.length})</span>
-                  </p>
-                  
-                  {/* First show online/AI results */}
-                  {onlineResults.map((product, idx) => (
-                    <div
-                      key={`online-${idx}`}
-                      onClick={() => handleSelectProduct(product)}
-                      className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-b border-slate-100 flex items-center justify-between transition-colors"
-                    >
-                      <div>
-                        <p className="text-xs font-bold text-slate-800">
-                          {product.brandName} <span className="text-[9px] bg-blue-100 text-blue-600 px-1 py-0.5 rounded ml-1 font-normal font-sans">Smart</span>
-                        </p>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                          {standardizeCompanyName(product.companyName).join(" / ") || product.companyName} • {product.category?.split(" (")[0]}
-                        </p>
-                      </div>
-                      <div className="text-[9px] text-blue-600 bg-blue-50 hover:bg-blue-100 font-bold px-2 py-1 rounded transition-colors">निवडा</div>
-                    </div>
-                  ))}
+              {/* Online AI results as cards with AutoFill */}
+              {onlineResults.length > 0 && (() => {
+                const companyGroups = groupByCompany(onlineResults);
+                const categoryGroups = groupByCategory(onlineResults);
 
-                  {/* Then show local database results (prevent duplicates by brand name) */}
-                  {(() => {
-                    const filtered = localSuggestions.filter(local => !onlineResults.some(online => (online.brandName || "").toLowerCase().trim() === (local.brandName || "").toLowerCase().trim()));
-                    const sliced = filtered.slice(0, 300);
-                    return (
-                      <>
-                        {sliced.map((product, idx) => (
-                          <div
-                            key={`local-${idx}`}
-                            onClick={() => handleSelectProduct(product)}
-                            className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-b border-slate-100 flex items-center justify-between transition-colors"
-                          >
-                            <div>
-                              <p className="text-xs font-bold text-slate-800">
-                                {product.brandName}
-                                {product.id?.startsWith("catalog-") ? (
-                                  <span className="text-[9px] bg-indigo-50 text-indigo-600 px-1 py-0.5 rounded ml-1 font-normal font-sans">Catalog</span>
-                                ) : !product.id?.startsWith("preseeded-") && !product.id?.startsWith("mock-") && (
-                                  <span className="text-[9px] bg-emerald-100 text-emerald-600 px-1 py-0.5 rounded ml-1 font-normal font-sans">Database</span>
-                                )}
-                              </p>
-                              <p className="text-[10px] text-slate-500 mt-0.5">
-                                {standardizeCompanyName(product.companyName).join(" / ") || product.companyName} • {product.category?.split(" (")[0]}
-                              </p>
-                            </div>
-                            <div className="text-[9px] text-blue-600 bg-blue-50 hover:bg-blue-100 font-bold px-2 py-1 rounded transition-colors">निवडा</div>
-                          </div>
+                const displayResults = onlineResults
+                  .filter(p => filterCompany === "All" || (p.companyName || "") === filterCompany)
+                  .filter(p => filterCategory === "All" || (p.category || "").startsWith(filterCategory) || filterCategory === (p.category || "").split(" (")[0]);
+                const slicedResults = showAllResults ? displayResults : displayResults.slice(0, 20);
+
+                return (
+                  <div>
+                    {/* Results header */}
+                    <p className="text-[10px] text-blue-800 font-bold bg-blue-50 px-3 py-1.5 border-b border-blue-100 flex justify-between items-center">
+                      <span className="flex items-center gap-1">
+                        <Search className="w-3 h-3" />
+                        शोध निकाल (Search Results)
+                      </span>
+                      <span className="text-emerald-700">({onlineResults.length})</span>
+                    </p>
+
+                    {/* Company filter chips */}
+                    {companyGroups.size > 1 && (
+                      <div className="flex flex-wrap gap-1 p-2 border-b border-slate-100 bg-slate-50">
+                        <span className="text-[9px] font-bold text-slate-500 self-center mr-1">Company:</span>
+                        <button type="button"
+                          onClick={() => setFilterCompany("All")}
+                          className={`px-2 py-0.5 text-[10px] rounded-full border transition ${filterCompany === "All" ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"}`}>
+                          All ({onlineResults.length})
+                        </button>
+                        {Array.from(companyGroups.entries()).map(([co, count]) => (
+                          <button key={co} type="button"
+                            onClick={() => setFilterCompany(co)}
+                            className={`px-2 py-0.5 text-[10px] rounded-full border transition ${filterCompany === co ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"}`}>
+                            {co} ({count})
+                          </button>
                         ))}
-                        {filtered.length > 300 && (
-                          <p className="text-center text-[10px] text-slate-400 py-2 bg-slate-50 font-medium">
-                            पाहण्यासाठी अधिक अचूक शोध शब्द वापरा (उदा. कंपनीचे नाव किंवा ब्रँड)
-                          </p>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              ) : (
-                !isSearching && (
-                  <div className="p-4 text-center">
-                    <p className="text-xs text-slate-500 mb-2">
-                      प्रॉडक्ट डेटाबेस किंवा स्थानिक यादीमध्ये हे सापडले नाही.
-                    </p>
-                    <p className="text-[11px] text-blue-600 font-medium bg-blue-50/50 p-2 rounded">
-                      नवीन उत्पादन नोंदवण्यासाठी तुम्ही थेट खालील फॉर्ममध्ये संपूर्ण माहिती भरून सेव्ह करू शकता.
-                    </p>
+                      </div>
+                    )}
+
+                    {/* Category filter chips */}
+                    {categoryGroups.size > 1 && (
+                      <div className="flex flex-wrap gap-1 p-2 border-b border-slate-100 bg-slate-50/50">
+                        <span className="text-[9px] font-bold text-slate-500 self-center mr-1">Category:</span>
+                        <button type="button"
+                          onClick={() => setFilterCategory("All")}
+                          className={`px-2 py-0.5 text-[10px] rounded-full border transition ${filterCategory === "All" ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"}`}>
+                          All
+                        </button>
+                        {Array.from(categoryGroups.entries()).map(([cat, count]) => (
+                          <button key={cat} type="button"
+                            onClick={() => setFilterCategory(cat)}
+                            className={`px-2 py-0.5 text-[10px] rounded-full border transition ${filterCategory === cat ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"}`}>
+                            {cat} ({count})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Product cards */}
+                    {slicedResults.map((product, idx) => {
+                      const official = isOfficialSource((product as any).sourceUrl || "");
+                      return (
+                        <div key={`online-card-${idx}`} className="p-3 border-b border-slate-100 hover:bg-slate-50 transition">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className="font-bold text-xs text-slate-800">{product.brandName}</span>
+                                {official
+                                  ? <span className="text-[9px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-bold">✓ Verified Official</span>
+                                  : <span className="text-[9px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">Unverified — check the label</span>}
+                              </div>
+                              <p className="text-[10px] text-slate-500 mt-0.5">{product.companyName} • {(product.category || "").split(" (")[0]}</p>
+                              {product.composition && <p className="text-[10px] text-slate-600 mt-0.5">🧪 {product.composition}</p>}
+                              <p className="text-[10px] text-slate-500 mt-0.5">💊 Dose: {product.doseSpray || "N/A"}</p>
+                              {product.targetPests && <p className="text-[10px] text-slate-500 mt-0.5 truncate">🎯 {product.targetPests}</p>}
+                              {(product as any).sourceUrl && (
+                                <a href={(product as any).sourceUrl} target="_blank" rel="noopener noreferrer"
+                                   className="text-[9px] text-blue-500 hover:underline flex items-center gap-0.5 mt-0.5"
+                                   onClick={e => e.stopPropagation()}>
+                                  <ExternalLink className="w-2.5 h-2.5" /> Source
+                                </a>
+                              )}
+                            </div>
+                            <div className="flex flex-col gap-1 shrink-0">
+                              <button type="button" onClick={() => handleAutofill(product)}
+                                className="px-2 py-1 bg-blue-600 text-white text-[10px] font-bold rounded hover:bg-blue-700 transition whitespace-nowrap">
+                                AutoFill
+                              </button>
+                              <button type="button" onClick={() => handleSelectProduct(product)}
+                                className="px-2 py-0.5 bg-slate-100 text-slate-600 text-[9px] font-medium rounded hover:bg-slate-200 transition">
+                                निवडा
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {displayResults.length > 20 && !showAllResults && (
+                      <button type="button" onClick={() => setShowAllResults(true)}
+                        className="w-full text-center text-[10px] text-blue-600 py-2 hover:bg-blue-50 transition font-medium">
+                        Show All ({displayResults.length - 20} more)
+                      </button>
+                    )}
                   </div>
-                )
+                );
+              })()}
+
+              {/* Local suggestions (shown when no online results or below online results) */}
+              {localSuggestions.length > 0 && (() => {
+                const filtered = localSuggestions.filter(local =>
+                  !onlineResults.some(online =>
+                    (online.brandName || "").toLowerCase().trim() === (local.brandName || "").toLowerCase().trim()
+                  )
+                );
+                if (filtered.length === 0) return null;
+                const sliced = filtered.slice(0, 300);
+                return (
+                  <div>
+                    {onlineResults.length === 0 && (
+                      <p className="text-[10px] text-slate-600 font-bold bg-slate-50 px-3 py-1.5 border-b border-slate-100 flex justify-between items-center">
+                        <span className="flex items-center gap-1"><Search className="w-3 h-3" /> स्थानिक डेटाबेस (Local)</span>
+                        <span className="text-emerald-700">({filtered.length})</span>
+                      </p>
+                    )}
+                    {sliced.map((product, idx) => (
+                      <div
+                        key={`local-${idx}`}
+                        onClick={() => handleSelectProduct(product)}
+                        className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-b border-slate-100 flex items-center justify-between transition-colors"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">
+                            {product.brandName}
+                            {product.id?.startsWith("catalog-") ? (
+                              <span className="text-[9px] bg-indigo-50 text-indigo-600 px-1 py-0.5 rounded ml-1 font-normal font-sans">Catalog</span>
+                            ) : !product.id?.startsWith("preseeded-") && !product.id?.startsWith("mock-") && (
+                              <span className="text-[9px] bg-emerald-100 text-emerald-600 px-1 py-0.5 rounded ml-1 font-normal font-sans">Database</span>
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            {standardizeCompanyName(product.companyName).join(" / ") || product.companyName} • {product.category?.split(" (")[0]}
+                          </p>
+                        </div>
+                        <div className="text-[9px] text-blue-600 bg-blue-50 hover:bg-blue-100 font-bold px-2 py-1 rounded transition-colors">निवडा</div>
+                      </div>
+                    ))}
+                    {filtered.length > 300 && (
+                      <p className="text-center text-[10px] text-slate-400 py-2 bg-slate-50 font-medium">
+                        पाहण्यासाठी अधिक अचूक शोध शब्द वापरा (उदा. कंपनीचे नाव किंवा ब्रँड)
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* No results state */}
+              {!isSearching && onlineResults.length === 0 && localSuggestions.length === 0 && (
+                <div className="p-4 text-center">
+                  <p className="text-xs text-slate-500 mb-2">
+                    प्रॉडक्ट डेटाबेस किंवा स्थानिक यादीमध्ये हे सापडले नाही.
+                  </p>
+                  <p className="text-[11px] text-blue-600 font-medium bg-blue-50/50 p-2 rounded">
+                    नवीन उत्पादन नोंदवण्यासाठी तुम्ही थेट खालील फॉर्ममध्ये संपूर्ण माहिती भरून सेव्ह करू शकता.
+                  </p>
+                </div>
               )}
             </div>
           )}

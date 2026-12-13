@@ -47,6 +47,7 @@ import { onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword } fro
 import { collection, query, where, doc, getDoc, writeBatch, setDoc, getDocsFromCache } from "firebase/firestore";
 import { getToken, onMessage } from "firebase/messaging";
 import { isScheduleForFarmer, countFarmerCropSchedules } from "./lib/utils";
+import { seedProductsIfNeeded } from "./lib/seedProducts";
 
 
 
@@ -612,7 +613,10 @@ export default function App() {
         updateSyncTime();
       });
   
+      const seedTimer = setTimeout(() => { void seedProductsIfNeeded(currentUser); }, 5000);
+
       return () => {
+        clearTimeout(seedTimer);
         unsubAuth();
         unsubUsers();
         unsubFarmers();
@@ -2655,6 +2659,12 @@ export default function App() {
                 farmers={farmers}
                 dealers={displayDealers}
                 schedules={schedules}
+                language={language}
+                canViewDealers={
+                  currentUser?.type === "farmer" ||
+                  currentUser?.data?.role === "admin" ||
+                  (Boolean(currentUser?.data?.permissions?.dealers) && currentUser?.data?.role !== "user")
+                }
                 onSave={async (data) => {
                   try {
                     if (editingFarmerIndex !== null) {
@@ -3207,6 +3217,56 @@ export default function App() {
                           }
                         },
                       });
+                    }}
+                    onSaveCopy={async (records, onProgress, timeoutMs = 8000) => {
+                      type CopySaveResult = {
+                        created: Array<{ id: string; targetId: string; entryKey: string }>;
+                        failed:  Array<{ targetId: string; entryKey: string; reason: string }>;
+                        pending: Array<{ id: string; targetId: string; entryKey: string }>;
+                      };
+                      const result: CopySaveResult = { created: [], failed: [], pending: [] };
+                      const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+
+                      for (let i = 0; i < records.length; i++) {
+                        const rec = records[i];
+                        const uniqueId = "schedule-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7);
+                        const saveData = {
+                          ...rec,
+                          id: uniqueId,
+                          createdBy: currentCreatorId,
+                          createdByUserId: currentCreatorId,
+                          updatedByUserId: currentCreatorId,
+                          approvalStatus: isAdminOrAdminRole ? "approved" : "pending",
+                          createdAt: Date.now(),
+                          updatedAt: Date.now(),
+                        };
+
+                        const targetId: string = rec.farmerId || "";
+                        const entryKey: string = rec._entryKey || "";
+
+                        try {
+                          const TIMEOUT = Symbol("timeout");
+                          const raceResult = await Promise.race([
+                            saveItem("schedules", saveData, uniqueId).then((id) => ({ id: id || uniqueId })),
+                            new Promise<typeof TIMEOUT>((resolve) =>
+                              setTimeout(() => resolve(TIMEOUT), isOffline ? 300 : timeoutMs)
+                            ),
+                          ]);
+
+                          if (raceResult === TIMEOUT) {
+                            // Timed out — write is queued locally, do not re-send
+                            result.pending.push({ id: uniqueId, targetId, entryKey });
+                          } else {
+                            result.created.push({ id: (raceResult as { id: string }).id, targetId, entryKey });
+                          }
+                        } catch (err: any) {
+                          console.error("Copy schedule save failed:", err);
+                          result.failed.push({ targetId, entryKey, reason: err?.message || "Unknown error" });
+                        }
+
+                        onProgress?.(i + 1, records.length);
+                      }
+                      return result;
                     }}
                   />
                 </LocalErrorBoundary>

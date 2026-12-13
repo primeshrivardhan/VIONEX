@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useState, useMemo, useRef } from "react";
 import { ArrowLeft, Save, MapPin, Eye, EyeOff, Camera } from "lucide-react";
 import DatePicker from "./DatePicker";
 import { MAHARASHTRA_DISTRICTS, getTalukasForDistrict, getVillagesForTaluka } from "../lib/maharashtra-locations";
-import { getSmartLocation, reverseGeocodeWithFallback } from "../lib/geo-helper";
+import { startPreciseLocation } from "../lib/preciseLocation";
+import { matchLocationToForm, normalizeName, bestMatch } from "../lib/addressMatch";
+import { formatAddress, pickAreaAndPlace, villageWithFallback, toStoredCoord, toStoredPincode } from "../lib/addressFormat";
+import { filterDealers, FilteredDealerItem } from "../lib/dealerSearch";
 import { countFarmerCropSchedules } from "../lib/utils";
 
 const indianStates = [
@@ -303,6 +306,8 @@ interface Props {
   onCancel: () => void;
   dealers?: any[];
   schedules?: any[];
+  language?: string;
+  canViewDealers?: boolean;
 }
 
 export default function AddFarmerForm({
@@ -312,9 +317,30 @@ export default function AddFarmerForm({
   onCancel,
   dealers = [],
   schedules = [],
+  language = "mr",
+  canViewDealers = true,
 }: Props) {
+  const isEn = language === "en";
   const [showPassword, setShowPassword] = useState(false);
   const [isDealerDropdownOpen, setIsDealerDropdownOpen] = useState(false);
+  const [isAllDealersMode, setIsAllDealersMode] = useState(false);
+  const [visibleDealerCount, setVisibleDealerCount] = useState(50);
+  const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
+  const [locationResult, setLocationResult] = useState<{
+    lat: number;
+    lng: number;
+    accuracyM: number;
+    fullAddress: string;
+    village: string;
+    warning?: string;
+    isOffline?: boolean;
+    isApproximate?: boolean;
+  } | null>(null);
+  // Formatted address editable by user; landmark is prepended on save
+  const [capturedAddress, setCapturedAddress] = useState<string>(initialData?.address || "");
+  const [landmark, setLandmark] = useState<string>("");
+  // Cancel handle for the streaming GPS watch
+  const locationCancelRef = useRef<{ cancel: () => void } | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState("");
@@ -332,6 +358,8 @@ export default function AddFarmerForm({
     village: initialData?.village || "",
     dealer: initialData?.dealer || "",
     photoUrl: initialData?.photoUrl || "",
+    lat: initialData?.lat as number | undefined,
+    lon: initialData?.lon as number | undefined,
   });
 
   const [crops, setCrops] = useState(
@@ -536,147 +564,136 @@ export default function AddFarmerForm({
     }
   };
 
-  const autoDetectLocation = async () => {
-    setIsDetectingLocation(true);
-    const loc = await getSmartLocation();
-    if (!loc) {
-      alert("लोकेशन शोधता आले नाही. GPS ऑन असल्याविषयी खात्री करा.");
-      setIsDetectingLocation(false);
-      return;
+  const autoDetectLocation = () => {
+    // Cancel any previous watch
+    if (locationCancelRef.current) {
+      locationCancelRef.current.cancel();
+      locationCancelRef.current = null;
     }
+    setIsDetectingLocation(true);
+    setLocationAccuracy(null);
 
-    const { latitude: lat, longitude: lon } = loc;
-    setFormData(prev => ({ ...prev, lat, lon }));
+    const handle = startPreciseLocation((result) => {
+      const { lat, lng, accuracyM, address, isOffline, isApproximate, isFinal } = result;
+      setLocationAccuracy(accuracyM);
 
-    try {
-      const geoData = await reverseGeocodeWithFallback(lat, lon);
-      if (!geoData) {
-        alert("लोकेशनवरून पत्ता शोधण्यात अडचण आली. कृपया मॅन्युअली पत्ता भरा (Could not resolve address from GPS. Please enter address manually).");
-        return;
+      // Always update coordinates immediately
+      setFormData((prev) => ({ ...prev, lat: toStoredCoord(lat), lon: toStoredCoord(lng) }));
+
+      const detectedVillage = address?.village || "";
+      const detectedTaluka = address?.taluka || "";
+      const detectedDistrict = address?.district || "";
+      const detectedPincode = address?.pincode || "";
+
+      // Build clean formatted address using pickAreaAndPlace + formatAddress
+      let cleanAddress = capturedAddress;
+      if (address) {
+        const rawAddr = (address as any)._raw || {};
+        const { area } = pickAreaAndPlace(rawAddr);
+        cleanAddress = formatAddress({
+          area,
+          place: address.village || address.taluka || "",
+          taluka: address.taluka,
+          district: address.district,
+          state: address.state,
+          pincode: address.pincode,
+        });
+        // If fullAddress from Nominatim is better, prefer it
+        if (!cleanAddress && address.fullAddress) {
+          cleanAddress = address.fullAddress;
+        }
+        setCapturedAddress(cleanAddress);
       }
 
-      const {
-        rawState,
-        rawDistrict,
-        rawTaluka,
-        rawVillage,
-        rawPincode,
-        addrValues,
-        displayName,
-        country,
-      } = geoData;
-
-      const cleanAndNormalize = (str: string): string => {
-        if (!str) return "";
-        return str.toLowerCase()
-          .replace(/\(.*\)/g, "")
-          .replace(/district|tehsil|taluka|taluk|subdistrict|division|village|town|city|state/g, "")
-          .replace(/[^a-z0-9]/g, "")
-          .trim();
+      const resCard = {
+        lat: toStoredCoord(lat),
+        lng: toStoredCoord(lng),
+        accuracyM,
+        fullAddress: cleanAddress,
+        village: detectedVillage,
+        isOffline,
+        isApproximate,
+        warning:
+          accuracyM > 200 && isFinal
+            ? isEn
+              ? `Location not accurate (±${accuracyM} m). Move to an open area and retry.`
+              : `लोकेशन अचूक नाही (±${accuracyM} मी). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
+            : undefined,
       };
+      setLocationResult(resCard);
 
-      const isNameMatch = (nameA: string, nameB: string): boolean => {
-        if (!nameA || !nameB) return false;
-        const normA = cleanAndNormalize(nameA);
-        const normB = cleanAndNormalize(nameB);
-        if (!normA || !normB) return false;
-        
-        if (normA === normB) {
-          return true;
-        }
-        
-        if (normA.length >= 5 && normB.length >= 5) {
-          if (normA.includes(normB) || normB.includes(normA)) {
-            return true;
-          }
-        }
-        
-        return false;
-      };
+      if (isFinal) setIsDetectingLocation(false);
 
-      // Check if it's Maharashtra
-      const isMaha = rawState.toLowerCase().includes("maharashtra") ||
-                     addrValues.some(v => v.toLowerCase().includes("maharashtra")) ||
-                     MAHARASHTRA_DISTRICTS.some(d => isNameMatch(d, rawDistrict));
+      // Accuracy gate: skip form field updates if accuracy > 200m
+      if (accuracyM > 200) return;
+      if (!address) return;
 
-      let finalState = "Other";
-      let finalDistrict = "";
-      let finalTaluka = "";
-      let finalVillage = "";
-      let setManual = true;
+      // Check if state is Maharashtra
+      const isMaha =
+        !address.state ||
+        address.state.toLowerCase().includes("maharashtra") ||
+        MAHARASHTRA_DISTRICTS.some((d) => normalizeName(d) === normalizeName(detectedDistrict));
+
+      const finalState = isMaha ? "Maharashtra" : address.state || "Maharashtra";
+      let finalDist = formData.district;
 
       if (isMaha) {
-        finalState = "Maharashtra";
-
-        // 1. Find matched district
-        let matchedDist = MAHARASHTRA_DISTRICTS.find(d => isNameMatch(d, rawDistrict));
-        if (!matchedDist) {
-          matchedDist = MAHARASHTRA_DISTRICTS.find(d => addrValues.some(val => isNameMatch(d, val)));
+        if (detectedDistrict) {
+          const matchedDist =
+            MAHARASHTRA_DISTRICTS.find((d) => normalizeName(d) === normalizeName(detectedDistrict)) ||
+            bestMatch(detectedDistrict, MAHARASHTRA_DISTRICTS, 2);
+          if (matchedDist) finalDist = matchedDist;
         }
-        finalDistrict = matchedDist || rawDistrict || "Yavatmal";
+        if (!finalDist && MAHARASHTRA_DISTRICTS.length > 0) finalDist = "Sangli";
 
-        // 2. Find matched taluka
-        const talukas = getTalukasForDistrict(finalDistrict);
-        let matchedTal = talukas.find(t => isNameMatch(t, rawTaluka));
-        if (!matchedTal) {
-          matchedTal = talukas.find(t => addrValues.some(val => isNameMatch(t, val)));
-        }
-        finalTaluka = matchedTal || rawTaluka || "";
+        const talukaOptions = finalDist ? getTalukasForDistrict(finalDist) : [];
 
-        // 3. Find matched village
-        if (finalTaluka) {
-          const villages = getVillagesForTaluka(finalTaluka);
-          
-          // Prioritize rawVillage (from address.village, hamlet, etc.)
-          let matchedVill = villages.find(v => isNameMatch(v, rawVillage));
-          
-          if (matchedVill) {
-            finalVillage = matchedVill;
-            setManual = false;
-          } else {
-            // Fallback: check other address fields, but avoid aggressive matching
-            const exactVill = villages.find(v => {
-              const normV = cleanAndNormalize(v);
-              return addrValues.some(val => cleanAndNormalize(val) === normV);
-            });
-            
-            if (exactVill) {
-              finalVillage = exactVill;
-              setManual = false;
-            } else {
-              finalVillage = rawVillage;
-              setManual = true;
-            }
+        // Village fallback: try village, hamlet, town, city, suburb in order
+        const villageCandidates = [
+          detectedVillage,
+          address.taluka || "",
+        ].filter(Boolean);
+        const villageList = talukaOptions.length
+          ? getVillagesForTaluka(talukaOptions[0])
+          : [];
+        const locationMatch = matchLocationToForm(
+          { village: detectedVillage, taluka: detectedTaluka, district: finalDist },
+          {
+            talukaOptions,
+            villageOptionsByTaluka: (tal) => getVillagesForTaluka(tal),
           }
-        } else {
-          finalVillage = rawVillage;
-          setManual = true;
-        }
-      } else {
-        finalState = rawState || "Other";
-        finalDistrict = rawDistrict;
-        finalTaluka = rawTaluka;
-        finalVillage = rawVillage;
-        setManual = true;
-      }
+        );
 
-      setIsManualVillage(setManual);
-      setFormData((prev) => ({
-        ...prev,
-        address: displayName,
-        pincode: rawPincode,
-        state: finalState,
-        district: finalDistrict,
-        taluka: finalTaluka,
-        village: finalVillage,
-        country: country === "India" ? "India" : (country || prev.country),
-      }));
-    } catch (error) {
-      console.error("Error detecting location:", error);
-      alert("लोकेशनवरून पत्ता शोधण्यात अडचण आली. कृपया मॅन्युअली पत्ता भरा (Could not resolve address from GPS. Please enter address manually).");
-    } finally {
-      setIsDetectingLocation(false);
-    }
+        const newTaluka = locationMatch.taluka || formData.taluka;
+        const newVillage = locationMatch.isOtherVillage
+          ? locationMatch.detectedVillage
+          : locationMatch.village || formData.village;
+
+        setIsManualVillage(locationMatch.isOtherVillage);
+
+        setFormData((prev) => ({
+          ...prev,
+          state: finalState,
+          district: finalDist || prev.district,
+          taluka: newTaluka || prev.taluka,
+          village: newVillage || prev.village,
+          pincode: toStoredPincode(detectedPincode) || prev.pincode,
+          country: address.countryCode === "in" || !address.countryCode ? "India" : prev.country,
+        }));
+      } else {
+        setFormData((prev) => ({
+          ...prev,
+          state: finalState,
+          district: detectedDistrict || prev.district,
+          taluka: detectedTaluka || prev.taluka,
+          village: detectedVillage || prev.village,
+          pincode: toStoredPincode(detectedPincode) || prev.pincode,
+        }));
+        setIsManualVillage(true);
+      }
+    });
+
+    locationCancelRef.current = handle;
   };
 
   const handlePincodeChange = async (
@@ -695,7 +712,31 @@ export default function AddFarmerForm({
     e.preventDefault();
     setSubmitError("");
 
-    onSave({ ...formData, crops });
+    // Cancel any active GPS watch before saving
+    if (locationCancelRef.current) {
+      locationCancelRef.current.cancel();
+      locationCancelRef.current = null;
+    }
+
+    // Build the final address: landmark + capturedAddress
+    const finalAddress = landmark.trim()
+      ? `${landmark.trim()}, ${capturedAddress}`.replace(/,\s*,/g, ",").trim()
+      : capturedAddress;
+
+    // Only attach location fields if a location was captured or the user typed an address
+    const locationPayload: Record<string, unknown> = {};
+    if (formData.lat !== undefined && formData.lon !== undefined) {
+      locationPayload.lat = toStoredCoord(formData.lat);
+      locationPayload.lon = toStoredCoord(formData.lon);
+      if (locationAccuracy !== null) {
+        locationPayload.locationAccuracy = Math.round(locationAccuracy);
+      }
+    }
+    if (finalAddress) {
+      locationPayload.address = finalAddress;
+    }
+
+    onSave({ ...formData, crops, ...locationPayload });
   };
 
   return (
@@ -817,18 +858,176 @@ export default function AddFarmerForm({
 
         <div className="flex items-center justify-between mb-2 mt-4">
           <label className="block text-[10px] font-bold text-slate-500 uppercase">
-            पत्त्याचा तपशील
+            {isEn ? "Address Details" : "पत्त्याचा तपशील"}
           </label>
           <button
             type="button"
             onClick={autoDetectLocation}
             disabled={isDetectingLocation}
-            className="flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-700 px-2 py-1 rounded font-bold hover:bg-emerald-200 transition disabled:opacity-50"
+            className="flex items-center gap-1.5 text-[10px] bg-emerald-100 text-emerald-800 hover:bg-emerald-200 px-2.5 py-1 rounded-md font-bold transition disabled:opacity-50"
           >
-            <MapPin className="w-3 h-3" />
-            {isDetectingLocation ? "लोकत आहे..." : "माझे लोकेशन वापरा"}
+            {isDetectingLocation ? (
+              <>
+                <div className="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+                <span>
+                  {isEn
+                    ? `Finding location… ${locationAccuracy ? `±${locationAccuracy} m` : ""}`
+                    : `लोकेशन शोधत आहे… ${locationAccuracy ? `±${locationAccuracy} मी` : ""}`}
+                </span>
+              </>
+            ) : (
+              <>
+                <MapPin className="w-3 h-3 text-emerald-600" />
+                <span>
+                  {initialData?.lat
+                    ? (isEn ? "Update location" : "लोकेशन पुन्हा घ्या")
+                    : (isEn ? "Use My Location" : "माझे लोकेशन वापरा")}
+                </span>
+              </>
+            )}
           </button>
         </div>
+
+        {/* GPS Location Result Card */}
+        {locationResult && (
+          <div
+            className={`p-2.5 rounded-xl text-xs mb-3 border shadow-xs transition-all ${
+              locationResult.warning
+                ? "bg-amber-50/90 border-amber-200 text-amber-900"
+                : "bg-emerald-50/80 border-emerald-200 text-slate-800"
+            }`}
+          >
+            {locationResult.warning ? (
+              <div className="space-y-1.5">
+                <div className="flex items-start gap-1.5 text-amber-800 font-bold text-[11px]">
+                  <span>⚠️</span>
+                  <span>{locationResult.warning}</span>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={autoDetectLocation}
+                    disabled={isDetectingLocation}
+                    className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold"
+                  >
+                    {isEn ? "Retry" : "पुन्हा प्रयत्न करा"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLocationResult(null)}
+                    className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold"
+                  >
+                    {isEn ? "Clear" : "हटवा"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold border-b border-emerald-200/60 pb-1">
+                  <span className="text-emerald-900 flex items-center gap-1">
+                    <span>📍</span>
+                    {locationResult.isApproximate
+                      ? (isEn ? "Approximate location" : "अंदाजे लोकेशन")
+                      : (isEn ? "Precise GPS Fix" : "अचूक GPS लोकेशन")}
+                    {locationResult.isApproximate && (
+                      <span className="ml-1 px-1 py-0.5 bg-amber-200 text-amber-800 rounded text-[9px] font-bold">
+                        {isEn ? "APPROX" : "अंदाजे"}
+                      </span>
+                    )}
+                  </span>
+                  <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${locationResult.isApproximate ? "bg-amber-100 text-amber-800" : "bg-emerald-100/70 text-emerald-700"}`}>
+                    ±{locationResult.accuracyM} {isEn ? "m" : "मी"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] pt-0.5">
+                  <div>
+                    <span className="text-slate-500 font-medium">{isEn ? "Latitude: " : "अक्षांश: "}</span>
+                    <span className="font-mono font-bold text-slate-800">{locationResult.lat}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 font-medium">{isEn ? "Longitude: " : "रेखांश: "}</span>
+                    <span className="font-mono font-bold text-slate-800">{locationResult.lng}</span>
+                  </div>
+                </div>
+
+                {locationResult.village && (
+                  <div className="text-[10px]">
+                    <span className="text-slate-500 font-medium">{isEn ? "Village: " : "गाव: "}</span>
+                    <span className="font-bold text-emerald-900">{locationResult.village}</span>
+                  </div>
+                )}
+
+                {locationResult.isOffline && (
+                  <div className="text-[10px] text-amber-700 font-medium pt-0.5">
+                    {isEn ? "Address needs internet" : "पत्ता मिळवण्यासाठी इंटरनेट हवे"}
+                  </div>
+                )}
+
+                {/* View on map link */}
+                <a
+                  href={`https://www.google.com/maps?q=${locationResult.lat},${locationResult.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
+                >
+                  🗺 {isEn ? "नकाशावर पहा / View on map" : "नकाशावर पहा / View on map"}
+                </a>
+
+                <div className="flex items-center justify-end gap-2 pt-1 border-t border-emerald-200/50 mt-1">
+                  <button
+                    type="button"
+                    onClick={autoDetectLocation}
+                    disabled={isDetectingLocation}
+                    className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold"
+                  >
+                    {isEn ? "Retry" : "पुन्हा प्रयत्न करा"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationResult(null);
+                      setCapturedAddress(initialData?.address || "");
+                    }}
+                    className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold"
+                  >
+                    {isEn ? "Clear" : "हटवा"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Landmark + Full Address fields (shown after location capture or when editing an existing farmer with address) */}
+        {(locationResult || capturedAddress) && (
+          <div className="space-y-2 mb-3">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                {isEn ? "Landmark (optional)" : "घर / खूण (पर्यायी)"}
+              </label>
+              <input
+                type="text"
+                value={landmark}
+                onChange={(e) => setLandmark(e.target.value)}
+                placeholder={isEn ? "e.g. Near temple, House No." : "उदा. मंदिराजवळ, घर नं."}
+                className="w-full px-2 py-2 rounded border border-slate-200 text-xs bg-slate-50 focus:ring-1 focus:ring-emerald-500 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                {isEn ? "Full Address / पूर्ण पत्ता" : "पूर्ण पत्ता / Full Address"}
+              </label>
+              <textarea
+                value={capturedAddress}
+                onChange={(e) => setCapturedAddress(e.target.value)}
+                rows={2}
+                className="w-full px-2 py-2 rounded border border-slate-200 text-xs bg-slate-50 focus:ring-1 focus:ring-emerald-500 outline-none resize-none"
+                placeholder={isEn ? "Full address (auto-filled, editable)" : "पूर्ण पत्ता (आपोआप भरतो, बदलता येतो)"}
+              />
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <select
             className="w-full px-1 py-2 rounded border border-slate-200 text-xs bg-slate-50 focus:ring-1 focus:ring-emerald-500 outline-none"
@@ -1000,11 +1199,39 @@ export default function AddFarmerForm({
         </div>
 
         <div className="grid grid-cols-1 gap-2 relative">
+          <div className="flex items-center justify-between">
+            <label className="block text-[10px] font-bold text-slate-500 uppercase">
+              {isEn ? "Authorized Dealer" : "अधिकृत विक्रेता (डीलर)"}
+            </label>
+            {canViewDealers && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAllDealersMode(!isAllDealersMode);
+                  setIsDealerDropdownOpen(true);
+                }}
+                className={`text-[10px] px-2 py-0.5 rounded-full font-bold transition flex items-center gap-1 cursor-pointer ${
+                  isAllDealersMode
+                    ? "bg-emerald-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+                title={isAllDealersMode ? "फक्त गावातील डीलर्स दाखवा" : "सर्व डीलर्स दाखवा"}
+              >
+                <span>🏢</span>
+                <span>{isAllDealersMode ? (isEn ? "All Dealers ON" : "सर्व डीलर्स चालू") : (isEn ? "All Dealers" : "सर्व डीलर्स")}</span>
+              </button>
+            )}
+          </div>
+
           <div className="relative">
             <input
               type="text"
-              placeholder="विक्रेता (Dealer / Shop Name)"
-              className="w-full px-2 py-2 rounded border border-slate-200 text-xs bg-slate-50 focus:ring-1 focus:ring-emerald-500 outline-none"
+              role="combobox"
+              aria-expanded={isDealerDropdownOpen}
+              aria-autocomplete="list"
+              aria-controls="dealer-listbox"
+              placeholder={isEn ? "Search Dealer / Shop Name…" : "विक्रेता / डीलर शोधा (Dealer / Shop Name)"}
+              className="w-full px-2 py-2 pr-7 rounded border border-slate-200 text-xs bg-slate-50 focus:ring-1 focus:ring-emerald-500 outline-none"
               value={formData.dealer}
               onChange={(e) => {
                 setFormData({ ...formData, dealer: e.target.value });
@@ -1012,70 +1239,194 @@ export default function AddFarmerForm({
               }}
               onFocus={() => setIsDealerDropdownOpen(true)}
               onBlur={() => {
-                // Wait for the click/touchstart event to trigger on list elements
+                // Short timeout to allow click on options
                 setTimeout(() => setIsDealerDropdownOpen(false), 200);
               }}
             />
+            {formData.dealer && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => {
+                  setFormData((prev) => ({ ...prev, dealer: "" }));
+                  setIsDealerDropdownOpen(true);
+                }}
+                className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                aria-label="Clear dealer input"
+              >
+                ✕
+              </button>
+            )}
             
             {isDealerDropdownOpen && (
-              <div className="absolute left-0 right-0 z-50 mt-1 max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl divide-y divide-slate-100">
+              <div
+                id="dealer-listbox"
+                role="listbox"
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 right-0 z-50 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl divide-y divide-slate-100"
+              >
                 {(() => {
-                  const matchVillage = (v1: string, v2: string) => {
-                    if (!v1 || !v2) return false;
-                    const clean1 = v1.toLowerCase().replace(/[\u0900-\u097F\s()]+/g, "").trim();
-                    const clean2 = v2.toLowerCase().replace(/[\u0900-\u097F\s()]+/g, "").trim();
-                    if (clean1 && clean2 && (clean1 === clean2 || clean1.includes(clean2) || clean2.includes(clean1))) return true;
-                    return v1.toLowerCase().trim() === v2.toLowerCase().trim();
-                  };
+                  if (!canViewDealers) {
+                    const matchVillage = (v1: string, v2: string) => {
+                      if (!v1 || !v2) return false;
+                      const clean1 = v1.toLowerCase().replace(/[\u0900-\u097F\s()]+/g, "").trim();
+                      const clean2 = v2.toLowerCase().replace(/[\u0900-\u097F\s()]+/g, "").trim();
+                      if (clean1 && clean2 && (clean1 === clean2 || clean1.includes(clean2) || clean2.includes(clean1))) return true;
+                      return v1.toLowerCase().trim() === v2.toLowerCase().trim();
+                    };
 
-                  if (!formData.village) {
+                    if (!formData.village) {
+                      return (
+                        <div className="p-3 text-[10px] text-red-500 font-bold text-center">
+                          {isEn ? "Please select your village first." : "कृपया प्रथम वरून तुमचे गाव निवडा."}
+                        </div>
+                      );
+                    }
+
+                    const matchedDealers = (dealers || []).filter(d => matchVillage(d.village, formData.village));
+
+                    if (matchedDealers.length === 0) {
+                      return (
+                        <div className="p-3 text-[10px] text-slate-400 text-center">
+                          {isEn ? "No dealer found for this village. Type manually." : "या गावासाठी कोणताही डीलर सापडला नाही. मॅन्युअली टाईप करा."}
+                        </div>
+                      );
+                    }
+
                     return (
-                      <div className="p-3 text-[10px] text-red-500 font-bold text-center">
-                        कृपया प्रथम वरून तुमचे गाव निवडा.
+                      <>
+                        <div className="px-2 py-1.5 text-[9px] font-black tracking-wider text-slate-400 bg-slate-50 uppercase">
+                          {isEn ? "Dealers in your village:" : "गावातील अधिकृत विक्रेते:"}
+                        </div>
+                        {matchedDealers.filter(d => {
+                          const searchStr = (formData.dealer || "").toLowerCase();
+                          const nameMatch = (d.name || "").toLowerCase().includes(searchStr);
+                          const shopMatch = (d.shopName || "").toLowerCase().includes(searchStr);
+                          return nameMatch || shopMatch;
+                        }).map((d, i) => {
+                          const dispValue = d.shopName || d.name;
+                          return (
+                            <button
+                              key={i}
+                              type="button"
+                              role="option"
+                              aria-selected={formData.dealer === dispValue}
+                              className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 active:bg-emerald-100 flex flex-col transition-colors cursor-pointer"
+                              onClick={() => {
+                                setFormData((prev) => ({ ...prev, dealer: dispValue }));
+                                setIsDealerDropdownOpen(false);
+                              }}
+                            >
+                              <span className="font-bold text-slate-800">{dispValue}</span>
+                              <span className="text-[10px] text-slate-500">
+                                {d.name && d.name !== d.shopName ? `${d.name} | ` : ""}
+                                {[d.village, d.taluka].filter(Boolean).join(", ")}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    );
+                  }
+
+                  // canViewDealers === true: Filter with pure search and ranking helper
+                  const results = filterDealers(dealers || [], formData.dealer, {
+                    village: formData.village,
+                    taluka: formData.taluka,
+                    district: formData.district,
+                    allMode: isAllDealersMode,
+                  });
+
+                  if (results.length === 0) {
+                    return (
+                      <div className="p-3 text-[11px] text-slate-400 text-center">
+                        {isEn
+                          ? "No matching dealers found. Type manually."
+                          : "कोणताही डीलर सापडला नाही. मॅन्युअली टाईप करा."}
                       </div>
                     );
                   }
 
-                  const matchedDealers = (dealers || []).filter(d => matchVillage(d.village, formData.village));
-
-                  if (matchedDealers.length === 0) {
-                    return (
-                      <div className="p-3 text-[10px] text-slate-400 text-center">
-                        या गावासाठी कोणताही डीलर सापडला नाही. मॅन्युअली टाईप करा.
-                      </div>
-                    );
-                  }
+                  const visibleItems = results.slice(0, visibleDealerCount);
+                  let lastGroup: string | null = null;
 
                   return (
                     <>
-                      <div className="px-2 py-1.5 text-[9px] font-black tracking-wider text-slate-400 bg-slate-50 uppercase">
-                        गावातील अधिकृत विक्रेते (Dealers in your village):
-                      </div>
-                      {matchedDealers.filter(d => {
-                        const searchStr = (formData.dealer || "").toLowerCase();
-                        const nameMatch = (d.name || "").toLowerCase().includes(searchStr);
-                        const shopMatch = (d.shopName || "").toLowerCase().includes(searchStr);
-                        return nameMatch || shopMatch;
-                      }).map((d, i) => {
+                      {visibleItems.map((item, idx) => {
+                        let header = null;
+                        if (isAllDealersMode && idx === 0) {
+                          header = (
+                            <div className="px-2 py-1.5 text-[9px] font-black tracking-wider text-emerald-800 bg-emerald-50 uppercase flex justify-between items-center sticky top-0 z-10 border-b border-emerald-100">
+                              <span>{isEn ? "All Authorized Dealers" : "सर्व अधिकृत विक्रेते"}</span>
+                              <span className="font-mono text-[9px] bg-emerald-200/60 px-1 rounded">{results.length}</span>
+                            </div>
+                          );
+                        } else if (!isAllDealersMode && item.group !== lastGroup) {
+                          lastGroup = item.group;
+                          const titles: Record<string, { mr: string; en: string }> = {
+                            village: {
+                              mr: `गावातील अधिकृत विक्रेते (${formData.village || "निवडलेले गाव"})`,
+                              en: `Dealers in Village (${formData.village || "Selected Village"})`,
+                            },
+                            taluka: {
+                              mr: `तालुक्यातील इतर डीलर्स (${formData.taluka || "तालुका"})`,
+                              en: `Other Dealers in Taluka (${formData.taluka || "Taluka"})`,
+                            },
+                            district: {
+                              mr: `जिल्ह्यातील इतर डीलर्स (${formData.district || "जिल्हा"})`,
+                              en: `Other Dealers in District (${formData.district || "District"})`,
+                            },
+                            other: {
+                              mr: "इतर सर्व डीलर्स",
+                              en: "Other Dealers",
+                            },
+                          };
+                          const label = titles[item.group] || { mr: "डीलर्स", en: "Dealers" };
+                          header = (
+                            <div className="px-2 py-1.5 text-[9px] font-black tracking-wider text-slate-600 bg-slate-100 uppercase sticky top-0 z-10 border-b border-slate-200">
+                              {isEn ? label.en : label.mr}
+                            </div>
+                          );
+                        }
+
+                        const d = item.dealer;
                         const dispValue = d.shopName || d.name;
+
                         return (
-                          <button
-                            key={i}
-                            type="button"
-                            className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 active:bg-emerald-100 flex flex-col transition-colors"
-                            onClick={() => {
-                              setFormData((prev) => ({ ...prev, dealer: dispValue }));
-                              setIsDealerDropdownOpen(false);
-                            }}
-                          >
-                            <span className="font-bold text-slate-800">{dispValue}</span>
-                            <span className="text-[10px] text-slate-500">
-                              {d.name && d.name !== d.shopName ? `${d.name} | ` : ""}
-                              {[d.village, d.taluka].filter(Boolean).join(", ")}
-                            </span>
-                          </button>
+                          <div key={d.id || idx}>
+                            {header}
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={formData.dealer === dispValue}
+                              className="w-full text-left px-3 py-2 text-xs hover:bg-emerald-50 active:bg-emerald-100 flex flex-col transition-colors cursor-pointer"
+                              onClick={() => {
+                                setFormData((prev) => ({ ...prev, dealer: dispValue }));
+                                setIsDealerDropdownOpen(false);
+                              }}
+                            >
+                              <span className="font-bold text-slate-800">{dispValue}</span>
+                              <span className="text-[10px] text-slate-500">
+                                {d.name && d.name !== d.shopName ? `${d.name} | ` : ""}
+                                {[d.village, d.taluka, d.district].filter(Boolean).join(", ")}
+                                {d.mobile ? ` | 📞 ${d.mobile}` : ""}
+                              </span>
+                            </button>
+                          </div>
                         );
                       })}
+
+                      {results.length > visibleDealerCount && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleDealerCount((c) => c + 50)}
+                          className="w-full py-2 text-center text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition-colors cursor-pointer"
+                        >
+                          {isEn
+                            ? `Show more (${results.length - visibleDealerCount} remaining)`
+                            : `आणखी दाखवा (${results.length - visibleDealerCount} शिल्लक)`}
+                        </button>
+                      )}
                     </>
                   );
                 })()}
