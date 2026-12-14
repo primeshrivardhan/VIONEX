@@ -4,7 +4,7 @@ import DatePicker from "./DatePicker";
 import { MAHARASHTRA_DISTRICTS, getTalukasForDistrict, getVillagesForTaluka } from "../lib/maharashtra-locations";
 import { startPreciseLocation } from "../lib/preciseLocation";
 import { matchLocationToForm, normalizeName, bestMatch } from "../lib/addressMatch";
-import { formatAddress, pickAreaAndPlace, villageWithFallback, toStoredCoord, toStoredPincode } from "../lib/addressFormat";
+import { formatAddress, pickAreaAndPlace, villageWithFallback, toStoredCoord, toStoredPincode, canShowMapLink, locationForSave, resolveStateChange, resolveDistrictChange, resolveTalukaChange } from "../lib/addressFormat";
 import { filterDealers, FilteredDealerItem } from "../lib/dealerSearch";
 import { countFarmerCropSchedules } from "../lib/utils";
 
@@ -329,7 +329,7 @@ export default function AddFarmerForm({
   const [locationResult, setLocationResult] = useState<{
     lat: number;
     lng: number;
-    accuracyM: number;
+    accuracyM: number | null;
     fullAddress: string;
     village: string;
     warning?: string;
@@ -577,8 +577,10 @@ export default function AddFarmerForm({
       const { lat, lng, accuracyM, address, isOffline, isApproximate, isFinal } = result;
       setLocationAccuracy(accuracyM);
 
-      // Always update coordinates immediately
-      setFormData((prev) => ({ ...prev, lat: toStoredCoord(lat), lon: toStoredCoord(lng) }));
+      // Update coordinates only when fix is valid; preserve existing lat/lon on failed fix
+      if (canShowMapLink(lat, lng)) {
+        setFormData((prev) => ({ ...prev, lat: toStoredCoord(lat), lon: toStoredCoord(lng) }));
+      }
 
       const detectedVillage = address?.village || "";
       const detectedTaluka = address?.taluka || "";
@@ -605,6 +607,9 @@ export default function AddFarmerForm({
         setCapturedAddress(cleanAddress);
       }
 
+      const isUnknownAccuracy = accuracyM === null || !Number.isFinite(accuracyM);
+      const isInaccurate = isUnknownAccuracy || accuracyM > 200;
+
       const resCard = {
         lat: toStoredCoord(lat),
         lng: toStoredCoord(lng),
@@ -614,18 +619,18 @@ export default function AddFarmerForm({
         isOffline,
         isApproximate,
         warning:
-          accuracyM > 200 && isFinal
+          isInaccurate && isFinal
             ? isEn
-              ? `Location not accurate (±${accuracyM} m). Move to an open area and retry.`
-              : `लोकेशन अचूक नाही (±${accuracyM} मी). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
+              ? `Location not accurate (${isUnknownAccuracy ? "accuracy unknown" : `±${accuracyM} m`}). Move to an open area and retry.`
+              : `लोकेशन अचूक नाही (${isUnknownAccuracy ? "अचूकता उपलब्ध नाही" : `±${accuracyM} मी`}). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
             : undefined,
       };
       setLocationResult(resCard);
 
       if (isFinal) setIsDetectingLocation(false);
 
-      // Accuracy gate: skip form field updates if accuracy > 200m
-      if (accuracyM > 200) return;
+      // Accuracy gate: skip form field updates if accuracy > 200m (or unknown)
+      if (isInaccurate) return;
       if (!address) return;
 
       // Check if state is Maharashtra
@@ -723,20 +728,18 @@ export default function AddFarmerForm({
       ? `${landmark.trim()}, ${capturedAddress}`.replace(/,\s*,/g, ",").trim()
       : capturedAddress;
 
-    // Only attach location fields if a location was captured or the user typed an address
-    const locationPayload: Record<string, unknown> = {};
-    if (formData.lat !== undefined && formData.lon !== undefined) {
-      locationPayload.lat = toStoredCoord(formData.lat);
-      locationPayload.lon = toStoredCoord(formData.lon);
-      if (locationAccuracy !== null) {
-        locationPayload.locationAccuracy = Math.round(locationAccuracy);
-      }
+    // Only attach valid coordinates (keep previously stored ones if current fetch failed)
+    const { lat: formLat, lon: formLon, ...restFormData } = formData;
+    const savedCoords = locationForSave(initialData?.lat, initialData?.lon, formLat, formLon);
+    const locationPayload: Record<string, unknown> = { ...savedCoords };
+    if (savedCoords.lat !== undefined && savedCoords.lon !== undefined && locationAccuracy !== null) {
+      locationPayload.locationAccuracy = Math.round(locationAccuracy);
     }
     if (finalAddress) {
       locationPayload.address = finalAddress;
     }
 
-    onSave({ ...formData, crops, ...locationPayload });
+    onSave({ ...restFormData, crops, ...locationPayload });
   };
 
   return (
@@ -903,6 +906,16 @@ export default function AddFarmerForm({
                   <span>⚠️</span>
                   <span>{locationResult.warning}</span>
                 </div>
+                {canShowMapLink(locationResult.lat, locationResult.lng) && (
+                  <a
+                    href={`https://www.google.com/maps?q=${locationResult.lat},${locationResult.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
+                  >
+                    🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+                  </a>
+                )}
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
@@ -936,7 +949,9 @@ export default function AddFarmerForm({
                     )}
                   </span>
                   <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${locationResult.isApproximate ? "bg-amber-100 text-amber-800" : "bg-emerald-100/70 text-emerald-700"}`}>
-                    ±{locationResult.accuracyM} {isEn ? "m" : "मी"}
+                    {locationResult.accuracyM !== null
+                      ? `±${locationResult.accuracyM} ${isEn ? "m" : "मी"}`
+                      : (isEn ? "accuracy unknown" : "अचूकता उपलब्ध नाही")}
                   </span>
                 </div>
 
@@ -965,14 +980,16 @@ export default function AddFarmerForm({
                 )}
 
                 {/* View on map link */}
-                <a
-                  href={`https://www.google.com/maps?q=${locationResult.lat},${locationResult.lng}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
-                >
-                  🗺 {isEn ? "नकाशावर पहा / View on map" : "नकाशावर पहा / View on map"}
-                </a>
+                {canShowMapLink(locationResult.lat, locationResult.lng) && (
+                  <a
+                    href={`https://www.google.com/maps?q=${locationResult.lat},${locationResult.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
+                  >
+                    🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+                  </a>
+                )}
 
                 <div className="flex items-center justify-end gap-2 pt-1 border-t border-emerald-200/50 mt-1">
                   <button
@@ -996,6 +1013,19 @@ export default function AddFarmerForm({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {!locationResult && canShowMapLink(formData.lat, formData.lon) && (
+          <div className="mb-3">
+            <a
+              href={`https://www.google.com/maps?q=${formData.lat},${formData.lon}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline"
+            >
+              🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+            </a>
           </div>
         )}
 
@@ -1043,15 +1073,24 @@ export default function AddFarmerForm({
             value={formData.state}
             onChange={(e) => {
               const s = e.target.value;
-              setFormData({ 
-                ...formData, 
-                state: s, 
-                district: s === "Maharashtra" ? "Yavatmal" : "", 
-                taluka: "", 
-                village: "", 
-                dealer: "" 
+              const next = resolveStateChange(
+                {
+                  taluka: formData.taluka,
+                  village: formData.village,
+                  dealer: formData.dealer,
+                  isManualVillage,
+                },
+                s
+              );
+              setFormData({
+                ...formData,
+                state: next.state,
+                district: next.district,
+                taluka: next.taluka,
+                village: next.village,
+                dealer: next.dealer,
               });
-              setIsManualVillage(false);
+              setIsManualVillage(next.isManualVillage);
             }}
           >
             <option value="">राज्य निवडा</option>
@@ -1078,14 +1117,23 @@ export default function AddFarmerForm({
               value={formData.district}
               onChange={(e) => {
                 const distVal = e.target.value;
-                setFormData({ 
-                  ...formData, 
-                  district: distVal, 
-                  taluka: "", 
-                  village: "", 
-                  dealer: "" 
+                const next = resolveDistrictChange(
+                  {
+                    taluka: formData.taluka,
+                    village: formData.village,
+                    dealer: formData.dealer,
+                    isManualVillage,
+                  },
+                  distVal
+                );
+                setFormData({
+                  ...formData,
+                  district: next.district,
+                  taluka: next.taluka,
+                  village: next.village,
+                  dealer: next.dealer,
                 });
-                setIsManualVillage(false);
+                setIsManualVillage(next.isManualVillage);
               }}
             >
               <option value="">जिल्हा निवडा (District)</option>
@@ -1118,13 +1166,40 @@ export default function AddFarmerForm({
               value={formData.taluka}
               onChange={(e) => {
                 const talVal = e.target.value;
-                setFormData({ 
-                  ...formData, 
-                  taluka: talVal, 
-                  village: "", 
-                  dealer: "" 
+                const newTalukaVillages = talVal
+                  ? Array.from(
+                      new Set([
+                        ...getVillagesForTaluka(talVal),
+                        ...(dealers || [])
+                          .filter(
+                            (d) =>
+                              d.taluka &&
+                              d.taluka.toLowerCase().trim() === talVal.toLowerCase().trim() &&
+                              d.village
+                          )
+                          .map((d) => d.village),
+                        ...villageOptions,
+                      ])
+                    ).filter(Boolean) as string[]
+                  : villageOptions;
+                const next = resolveTalukaChange(
+                  {
+                    district: formData.district,
+                    taluka: formData.taluka,
+                    village: formData.village,
+                    dealer: formData.dealer,
+                    isManualVillage,
+                  },
+                  talVal,
+                  newTalukaVillages
+                );
+                setFormData({
+                  ...formData,
+                  taluka: next.taluka,
+                  village: next.village,
+                  dealer: next.dealer,
                 });
-                setIsManualVillage(false);
+                setIsManualVillage(next.isManualVillage);
               }}
               disabled={!formData.district}
             >

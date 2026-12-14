@@ -11,6 +11,11 @@ import {
   villageWithFallback,
   toStoredCoord,
   toStoredPincode,
+  canShowMapLink,
+  locationForSave,
+  resolveStateChange,
+  resolveDistrictChange,
+  resolveTalukaChange,
 } from '../src/lib/addressFormat';
 import { bestMatch } from '../src/lib/addressMatch';
 
@@ -211,6 +216,117 @@ assert('no candidates → isOtherVillage=false', v5.isOtherVillage, false);
 // 6. Near-match via bestMatch (1 Levenshtein distance)
 const v6 = villageWithFallback(['Manerajuri '], miraiVillages, bestMatch); // trailing space normalised
 assert('near-match via bestMatch', v6.village, 'Manerajuri');
+
+// ─── resolveDistrictChange / resolveTalukaChange ─────────────────────────────
+console.log('\n── resolveDistrictChange / resolveTalukaChange ──');
+
+// 1. Changing District keeps typed village text and resets taluka/dealer
+const d1 = resolveDistrictChange(
+  { taluka: 'Tasgaon', village: 'Manerajuri', dealer: 'D1', isManualVillage: false },
+  'Kolhapur'
+);
+assert('district change keeps typed village', d1.village, 'Manerajuri');
+assert('district change resets taluka', d1.taluka, '');
+assert('district change resets dealer', d1.dealer, '');
+
+// 2. Changing District keeps manual "other village" mode & text
+const d2 = resolveDistrictChange(
+  { taluka: 'Tasgaon', village: 'Custom Wadi', dealer: '', isManualVillage: true },
+  'Sangli'
+);
+assert('district change keeps manual village text', d2.village, 'Custom Wadi');
+assert('district change keeps isManualVillage=true', d2.isManualVillage, true);
+
+// 3. Changing Taluka when village IS in new taluka list keeps it and exits manual mode
+const t1 = resolveTalukaChange(
+  { district: 'Sangli', taluka: '', village: 'manerajuri', dealer: '', isManualVillage: false },
+  'Tasgaon',
+  ['Manerajuri', 'Savlaj']
+);
+assert('taluka change keeps village when in new taluka list', t1.village, 'Manerajuri');
+assert('taluka change sets isManualVillage=false when in list', t1.isManualVillage, false);
+
+// 4. Changing Taluka when village is NOT in new taluka list (non-manual) clears village
+const t2 = resolveTalukaChange(
+  { district: 'Sangli', taluka: 'Tasgaon', village: 'Manerajuri', dealer: 'D1', isManualVillage: false },
+  'Miraj',
+  ['Kupwad', 'Arag']
+);
+assert('taluka change clears village when not in new taluka list', t2.village, '');
+assert('taluka change resets dealer', t2.dealer, '');
+
+// 5. Changing Taluka keeps manual "other village" text when isManualVillage=true
+const t3 = resolveTalukaChange(
+  { district: 'Sangli', taluka: 'Tasgaon', village: 'Custom Wadi', dealer: '', isManualVillage: true },
+  'Miraj',
+  ['Kupwad', 'Arag']
+);
+assert('taluka change keeps manual other-village text', t3.village, 'Custom Wadi');
+assert('taluka change keeps isManualVillage=true', t3.isManualVillage, true);
+
+// 6. Re-selecting same Taluka does not clear village
+const t4 = resolveTalukaChange(
+  { district: 'Sangli', taluka: 'Miraj', village: 'UnknownHamlet', dealer: 'D1', isManualVillage: false },
+  'Miraj',
+  ['Kupwad', 'Arag']
+);
+assert('same taluka keeps village', t4.village, 'UnknownHamlet');
+
+// ─── canShowMapLink ──────────────────────────────────────────────────────────
+console.log('\n── canShowMapLink ──');
+assert('valid coordinates → true', canShowMapLink(16.8524, 74.5815), true);
+assert('null → false', canShowMapLink(null, null), false);
+assert('0,0 → false', canShowMapLink(0, 0), false);
+assert('NaN → false', canShowMapLink(NaN, 74.5815), false);
+assert('latitude 91 → false', canShowMapLink(91, 74.5815), false);
+assert('longitude 181 → false', canShowMapLink(16.85, 181), false);
+
+// ─── resolveStateChange ──────────────────────────────────────────────────────
+console.log('\n── resolveStateChange ──');
+const s1 = resolveStateChange(
+  { taluka: 'Tasgaon', village: 'Manerajuri', dealer: 'D1', isManualVillage: false },
+  'Karnataka'
+);
+assert('state change to Karnataka keeps typed village', s1.village, 'Manerajuri');
+assert('state change to Karnataka clears district', s1.district, '');
+assert('state change to Karnataka clears taluka', s1.taluka, '');
+assert('state change to Karnataka clears dealer', s1.dealer, '');
+
+const s2 = resolveStateChange(
+  { taluka: '', village: 'Custom Wadi', dealer: '', isManualVillage: true },
+  'Maharashtra'
+);
+assert('state change to Maharashtra keeps manual village', s2.village, 'Custom Wadi');
+assert('state change to Maharashtra sets Yavatmal district', s2.district, 'Yavatmal');
+assert('state change keeps isManualVillage=true', s2.isManualVillage, true);
+
+// ─── locationForSave ─────────────────────────────────────────────────────────
+console.log('\n── locationForSave ──');
+assert(
+  'valid new fix → new values written',
+  locationForSave(16.8, 74.5, 17.1234567, 74.9876543),
+  { lat: 17.123457, lon: 74.987654 }
+);
+assert(
+  'failed fix (0,0) with existing valid location → existing values kept',
+  locationForSave(16.8524, 74.5815, 0, 0),
+  { lat: 16.8524, lon: 74.5815 }
+);
+assert(
+  'failed fix (0,0) with no existing location → nothing written',
+  locationForSave(undefined, undefined, 0, 0),
+  {}
+);
+assert(
+  'NaN or out of range treated as failed fix (fallback to valid prev)',
+  locationForSave(16.85, 74.58, NaN, 74.58),
+  { lat: 16.85, lon: 74.58 }
+);
+assert(
+  'out of range (91, 74) with no prev → nothing written',
+  locationForSave(undefined, undefined, 91, 74),
+  {}
+);
 
 // ─── Summary ─────────────────────────────────────────────────────────────────
 console.log('\n════════════════════════════════════════════════════════════');

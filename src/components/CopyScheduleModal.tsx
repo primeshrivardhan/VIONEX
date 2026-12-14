@@ -35,6 +35,7 @@ import {
 import {
   buildCopyPlan,
   makeCopyRecord,
+  shouldShowCopyOfflineBanner,
   deriveDay,
   dateForDay,
   FarmerTarget,
@@ -170,6 +171,7 @@ export default function CopyScheduleModal({
             cropName: plot.cropName,
             cropId: plot.cropId,
             cropIndex: plot.cropIndex,
+            area: plot.area,
             plotLabel: plot.displayLabel,
             isSourcePlot: isExactSourcePlot,
           });
@@ -279,6 +281,22 @@ export default function CopyScheduleModal({
   }, [step, handleClose]);
 
   // ── Confirm & result state ───────────────────────────────────────────────
+  const [isDeviceOnline, setIsDeviceOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine !== false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOnline = () => setIsDeviceOnline(true);
+    const onOffline = () => setIsDeviceOnline(false);
+    setIsDeviceOnline(typeof navigator === "undefined" ? true : navigator.onLine !== false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmProgress, setConfirmProgress] = useState<{ done: number; total: number } | null>(null);
   const [saveResult, setSaveResult] = useState<CopySaveResult | null>(null);
@@ -800,7 +818,7 @@ export default function CopyScheduleModal({
                   </div>
 
                   {/* Offline notice */}
-                  {typeof navigator !== "undefined" && !navigator.onLine && (
+                  {shouldShowCopyOfflineBanner({ isOnline: isDeviceOnline }) && (
                     <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                       <span className="text-[10px] text-amber-700 font-bold">
@@ -833,10 +851,12 @@ export default function CopyScheduleModal({
                                 : "bg-slate-50 opacity-60"
                             }
                           >
-                            <td className="px-3 py-2 max-w-[90px]">
+                            <td className="px-3 py-2 max-w-[140px]">
                               <p className="font-bold text-slate-800 truncate">{row.targetName}</p>
-                              {row.targetCropName && (
-                                <p className="text-slate-400 truncate">{row.targetCropName}</p>
+                              {(row.targetPlotLabel || row.targetCropName) && (
+                                <p className="text-slate-400 text-[9px] leading-tight break-words">
+                                  {row.targetPlotLabel || row.targetCropName}
+                                </p>
                               )}
                             </td>
                             <td className="px-2 py-2 text-slate-500">
@@ -890,7 +910,7 @@ export default function CopyScheduleModal({
               </div>
 
               {/* Offline / pending notice */}
-              {(saveResult.pending.length > 0 || (typeof navigator !== "undefined" && !navigator.onLine)) && (
+              {shouldShowCopyOfflineBanner({ isOnline: isDeviceOnline, saveResult }) && (
                 <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                   <span className="text-[10px] text-amber-700 font-bold">{L.offlineNotice}</span>

@@ -22,6 +22,50 @@ export function toStoredPincode(s: string | number | undefined | null): string {
   return digits.length === 6 ? digits : '';
 }
 
+/**
+ * Return true only when lat and lng are finite, non-zero numbers within valid
+ * geographic bounds ([-90, 90] and [-180, 180]).
+ */
+export function canShowMapLink(lat: unknown, lng: unknown): boolean {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat === 0 || lng === 0) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  return true;
+}
+
+export interface LocationForSaveResult {
+  lat?: number;
+  lon?: number;
+}
+
+/**
+ * Choose coordinates safe to save:
+ * - Prefer rounded (nextLat, nextLon) when valid (`canShowMapLink`).
+ * - Otherwise keep rounded (prevLat, prevLon) when valid.
+ * - Otherwise omit both keys (`{}`) so invalid values never reach Firestore.
+ */
+export function locationForSave(
+  prevLat: unknown,
+  prevLon: unknown,
+  nextLat: unknown,
+  nextLon: unknown
+): LocationForSaveResult {
+  if (canShowMapLink(nextLat, nextLon)) {
+    return {
+      lat: toStoredCoord(nextLat as number),
+      lon: toStoredCoord(nextLon as number),
+    };
+  }
+  if (canShowMapLink(prevLat, prevLon)) {
+    return {
+      lat: toStoredCoord(prevLat as number),
+      lon: toStoredCoord(prevLon as number),
+    };
+  }
+  return {};
+}
+
 // ─── Area / place extraction ─────────────────────────────────────────────────
 
 export interface AreaAndPlace {
@@ -219,4 +263,108 @@ export function villageWithFallback(
 
   // 3. No place name at all
   return { village: '', isOtherVillage: false, detectedVillage: '' };
+}
+
+// ─── District / Taluka change helpers ───────────────────────────────────────
+
+export interface LocationChangeState {
+  district: string;
+  taluka: string;
+  village: string;
+  dealer: string;
+  isManualVillage: boolean;
+}
+
+export interface StateChangeState extends LocationChangeState {
+  state: string;
+}
+
+/**
+ * State change keeps any typed/selected village text intact while resetting
+ * district (Yavatmal for Maharashtra, else empty), taluka, and dealer.
+ */
+export function resolveStateChange(
+  prev: Pick<LocationChangeState, 'taluka' | 'village' | 'dealer' | 'isManualVillage'>,
+  nextState: string
+): StateChangeState {
+  return {
+    state: nextState,
+    district: nextState === 'Maharashtra' ? 'Yavatmal' : '',
+    taluka: '',
+    village: prev.village,
+    dealer: '',
+    isManualVillage: prev.isManualVillage,
+  };
+}
+
+/**
+ * District change keeps any typed/selected village text intact while resetting
+ * taluka and dealer for the newly chosen district.
+ */
+export function resolveDistrictChange(
+  prev: Pick<LocationChangeState, 'taluka' | 'village' | 'dealer' | 'isManualVillage'>,
+  nextDistrict: string
+): LocationChangeState {
+  return {
+    district: nextDistrict,
+    taluka: '',
+    village: prev.village,
+    dealer: '',
+    isManualVillage: prev.isManualVillage,
+  };
+}
+
+/**
+ * Taluka change clears village only when taluka actually changes and the village
+ * is neither in the new taluka's list nor a manual "other village" entry.
+ */
+export function resolveTalukaChange(
+  prev: Pick<LocationChangeState, 'district' | 'taluka' | 'village' | 'dealer' | 'isManualVillage'>,
+  nextTaluka: string,
+  newTalukaVillages: string[]
+): LocationChangeState {
+  if (nextTaluka === prev.taluka) {
+    return {
+      district: prev.district,
+      taluka: nextTaluka,
+      village: prev.village,
+      dealer: prev.dealer,
+      isManualVillage: prev.isManualVillage,
+    };
+  }
+
+  const trimmedVillage = (prev.village || '').trim();
+  const matched = trimmedVillage
+    ? newTalukaVillages.find(
+        (v) => v.trim().toLowerCase() === trimmedVillage.toLowerCase()
+      )
+    : undefined;
+
+  if (matched) {
+    return {
+      district: prev.district,
+      taluka: nextTaluka,
+      village: matched,
+      dealer: '',
+      isManualVillage: false,
+    };
+  }
+
+  if (prev.isManualVillage && trimmedVillage) {
+    return {
+      district: prev.district,
+      taluka: nextTaluka,
+      village: prev.village,
+      dealer: '',
+      isManualVillage: true,
+    };
+  }
+
+  return {
+    district: prev.district,
+    taluka: nextTaluka,
+    village: '',
+    dealer: '',
+    isManualVillage: false,
+  };
 }

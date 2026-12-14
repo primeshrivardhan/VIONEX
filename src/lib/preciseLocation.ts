@@ -19,7 +19,7 @@ import { parseNominatim, ParsedAddress } from './addressMatch';
 export interface PreciseLocationResult {
   lat: number;
   lng: number;
-  accuracyM: number;
+  accuracyM: number | null;
   address?: ParsedAddress | null;
   isOffline?: boolean;
   warning?: string;
@@ -30,7 +30,7 @@ export interface PreciseLocationResult {
 export interface LocationProgress {
   lat: number;
   lng: number;
-  accuracyM: number;
+  accuracyM: number | null;
   address?: ParsedAddress | null;
   isOffline?: boolean;
   isApproximate?: boolean;
@@ -377,7 +377,7 @@ export function startPreciseLocation(
     } catch (e: any) {
       if (e?.message === 'PERMISSION_DENIED') {
         onUpdate({
-          lat: 0, lng: 0, accuracyM: 9999, isFinal: true,
+          lat: 0, lng: 0, accuracyM: null, isFinal: true,
           address: null, isApproximate: true,
         });
         return;
@@ -457,7 +457,7 @@ export function startPreciseLocation(
         onUpdate({
           lat: Number(lat.toFixed(6)),
           lng: Number(lng.toFixed(6)),
-          accuracyM: Math.round(bestAccuracy === Infinity ? 9999 : bestAccuracy),
+          accuracyM: bestAccuracy === Infinity ? null : Math.round(bestAccuracy),
           address: cached,
           isApproximate: bestAccuracy > 100,
           isFinal: true,
@@ -512,7 +512,7 @@ export function startPreciseLocation(
  * This wrapper awaits the first final result for backward compatibility.
  */
 export async function getPreciseLocationWithAddress(
-  onProgress?: (accuracyM: number) => void
+  onProgress?: (accuracyM: number | null) => void
 ): Promise<PreciseLocationResult> {
   return new Promise<PreciseLocationResult>((resolve, reject) => {
     let handle: { cancel: () => void } | null = null;
@@ -528,9 +528,11 @@ export async function getPreciseLocationWithAddress(
           isOffline: result.isOffline,
           isApproximate: result.isApproximate,
           warning:
-            result.accuracyM > 200
-              ? `Location not accurate (±${result.accuracyM} m). Move to an open area and retry.`
-              : undefined,
+            result.accuracyM === null
+              ? 'Location not accurate (accuracy unknown). Move to an open area and retry.'
+              : result.accuracyM > 200
+                ? `Location not accurate (±${result.accuracyM} m). Move to an open area and retry.`
+                : undefined,
         });
         handle?.cancel();
       }
@@ -539,7 +541,7 @@ export async function getPreciseLocationWithAddress(
     // Safety fallback: resolve after 12 s even if isFinal never fires
     setTimeout(() => {
       resolve({
-        lat: 0, lng: 0, accuracyM: 9999, address: null, isApproximate: true,
+        lat: 0, lng: 0, accuracyM: null, address: null, isApproximate: true,
         warning: 'Location timed out.',
       });
       handle?.cancel();

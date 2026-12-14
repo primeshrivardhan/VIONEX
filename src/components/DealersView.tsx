@@ -9,7 +9,7 @@ import { generateVillageCode } from "../hooks/useMasterLocations";
 import { getSmartLocation, reverseGeocodeWithFallback } from "../lib/geo-helper";
 import { startPreciseLocation } from "../lib/preciseLocation";
 import { matchLocationToForm, normalizeName, bestMatch } from "../lib/addressMatch";
-import { formatAddress, pickAreaAndPlace, toStoredCoord, toStoredPincode } from "../lib/addressFormat";
+import { formatAddress, pickAreaAndPlace, toStoredCoord, toStoredPincode, canShowMapLink, locationForSave } from "../lib/addressFormat";
 import { HOSTING_URL } from "../lib/config";
 import { db } from "../lib/firebase";
 import { doc, setDoc } from "firebase/firestore";
@@ -151,6 +151,7 @@ interface DealersViewProps {
   onDeleteDealer: (id: string) => Promise<any>;
   isFarmerView?: boolean;
   permissions?: any;
+  language?: "mr" | "en";
 }
 
 export default function DealersView({
@@ -161,7 +162,16 @@ export default function DealersView({
   onDeleteDealer,
   isFarmerView = false,
   permissions,
+  language,
 }: DealersViewProps) {
+  const isEn = (() => {
+    if (language) return language === "en";
+    try {
+      return typeof window !== "undefined" && localStorage.getItem("vionex-app-language") === "en";
+    } catch {
+      return false;
+    }
+  })();
   const [searchQuery, setSearchQuery] = useState("");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingDealer, setEditingDealer] = useState<Dealer | null>(null);
@@ -207,7 +217,7 @@ export default function DealersView({
   const [locationResult, setLocationResult] = useState<{
     lat: number;
     lng: number;
-    accuracyM: number;
+    accuracyM: number | null;
     fullAddress: string;
     village: string;
     warning?: string;
@@ -299,6 +309,9 @@ export default function DealersView({
         if (!cleanAddress && address.fullAddress) cleanAddress = address.fullAddress;
       }
 
+      const isUnknownAccuracy = accuracyM === null || !Number.isFinite(accuracyM);
+      const isInaccurate = isUnknownAccuracy || accuracyM > 200;
+
       const resCard = {
         lat: toStoredCoord(lat),
         lng: toStoredCoord(lng),
@@ -308,25 +321,26 @@ export default function DealersView({
         isOffline,
         isApproximate,
         warning:
-          accuracyM > 200 && isFinal
-            ? `लोकेशन अचूक नाही (±${accuracyM} मी). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
+          isInaccurate && isFinal
+            ? `लोकेशन अचूक नाही (${isUnknownAccuracy ? "अचूकता उपलब्ध नाही / accuracy unknown" : `±${accuracyM} मी`}). मोकळ्या जागी जा आणि पुन्हा प्रयत्न करा.`
             : undefined,
       };
 
       setLocationResult(resCard);
 
-      // Always save coordinates and formatted address on dealer
+      // Save coordinates only when fix is valid; preserve existing lat/lon on failed fix
       setFormData((prev) => ({
         ...prev,
-        lat: toStoredCoord(lat),
-        lon: toStoredCoord(lng),
+        ...(canShowMapLink(lat, lng)
+          ? { lat: toStoredCoord(lat), lon: toStoredCoord(lng) }
+          : {}),
         address: cleanAddress || prev.address,
       }));
 
       if (isFinal) setIsDetectingLocation(false);
 
-      // Accuracy gate: skip dropdown field updates if accuracy > 200m
-      if (accuracyM > 200) return;
+      // Accuracy gate: skip dropdown field updates if accuracy > 200m (or unknown)
+      if (isInaccurate) return;
       if (!address) return;
 
       const isMaha =
@@ -497,7 +511,9 @@ export default function DealersView({
       // Auto-resolve official taluka if available to enforce strict boundaries
       const finalTaluka = formData.taluka;
       const villageCode = generateVillageCode(formData.state || "Maharashtra", formData.district, finalTaluka, formData.village);
-      const dataToSave = { ...formData, taluka: finalTaluka, villageCode };
+      const { lat: formLat, lon: formLon, ...restFormData } = formData;
+      const savedCoords = locationForSave(editingDealer?.lat, editingDealer?.lon, formLat, formLon);
+      const dataToSave = { ...restFormData, ...savedCoords, taluka: finalTaluka, villageCode };
 
       if (editingDealer && editingDealer.id) {
         await onEditDealer(editingDealer.id, dataToSave);
@@ -1110,7 +1126,7 @@ export default function DealersView({
                       )}
                     </button>
 
-                    {(locationResult || (formData.lat && formData.lon)) && (
+                    {(locationResult || canShowMapLink(formData.lat, formData.lon)) && (
                       <div
                         className={`mt-2 p-2.5 rounded-xl text-[11px] font-bold border transition-all ${
                           locationResult?.warning
@@ -1124,6 +1140,18 @@ export default function DealersView({
                               <span>⚠️</span>
                               <span>{locationResult.warning}</span>
                             </div>
+                            {canShowMapLink(locationResult.lat, locationResult.lng) && (
+                              <div className="pt-0.5">
+                                <a
+                                  href={`https://www.google.com/maps?q=${locationResult.lat},${locationResult.lng}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] text-blue-600 underline"
+                                >
+                                  🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+                                </a>
+                              </div>
+                            )}
                             <div className="flex items-center justify-end gap-2 pt-1">
                               <button
                                 type="button"
@@ -1154,9 +1182,11 @@ export default function DealersView({
                                   <span className="ml-1 px-1 py-0.5 bg-amber-200 text-amber-800 rounded text-[9px] font-bold">APPROX</span>
                                 )}
                               </span>
-                              {locationResult?.accuracyM != null && (
+                              {locationResult && (
                                 <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${locationResult?.isApproximate ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                                  ±{locationResult.accuracyM} मी
+                                  {locationResult.accuracyM != null
+                                    ? `±${locationResult.accuracyM} मी`
+                                    : "अचूकता उपलब्ध नाही / accuracy unknown"}
                                 </span>
                               )}
                             </div>
@@ -1177,7 +1207,7 @@ export default function DealersView({
                               </div>
                             )}
 
-                            {formData.lat != null && formData.lon != null && (
+                            {canShowMapLink(formData.lat, formData.lon) && (
                               <div className="pt-0.5">
                                 <a
                                   href={`https://www.google.com/maps?q=${formData.lat},${formData.lon}`}

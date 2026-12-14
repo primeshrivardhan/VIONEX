@@ -54,6 +54,8 @@ export interface FarmerTarget {
   cropId?: string;
   /** Original index in farmer.crops[] */
   cropIndex?: number;
+  /** Acreage string from crops[n] (e.g. "5") */
+  area?: string;
   /**
    * Human-readable label for this specific plot (plotName or "Plot 1" etc.).
    * Used in the picker when a farmer has multiple plots.
@@ -75,6 +77,7 @@ export interface CopyPlanRow {
   targetId: string;         // farmerId
   targetName: string;
   targetCropName: string;       // target's own crop name (Stage 5)
+  targetPlotLabel?: string;     // display-only plot label with plot name/number and acreage
   targetPlantationDate: string; // target's own plantation date shown in preview (Stage 5)
   entryKey: string;         // source entry id or index
   day: number;              // day number (possibly corrected by user stepper)
@@ -235,6 +238,35 @@ function entryTitle(e: ScheduleEntry): string {
   return `${(e.method || "").trim().toLowerCase()}|${prod}`;
 }
 
+/** Display-only label for a target plot (includes plot name/number and acreage when available). */
+export function getCopyTargetPlotLabel(target: FarmerTarget): string {
+  const plotLabel = (target.plotLabel || "").trim();
+  if (plotLabel) return plotLabel;
+  const cropName = (target.cropName || "").trim();
+  const rawArea = (target.area || "").trim();
+  const areaText = rawArea ? (rawArea.endsWith("A") ? rawArea : `${rawArea}A`) : "";
+  if (cropName && areaText) return `${cropName} (${areaText})`;
+  return cropName || areaText;
+}
+
+/**
+ * Show the offline/will-sync banner only when the device is actually offline
+ * or when at least one copied entry is genuinely waiting to sync (`pending`).
+ * Copies that already saved (`created.length > 0` with `pending.length === 0`)
+ * never show the offline notice.
+ */
+export function shouldShowCopyOfflineBanner(options: {
+  isOnline: boolean;
+  saveResult?: CopySaveResult | null;
+}): boolean {
+  const { isOnline, saveResult } = options;
+  if (saveResult) {
+    if (saveResult.pending.length > 0) return true;
+    if (saveResult.created.length > 0) return false;
+  }
+  return isOnline === false;
+}
+
 // ─── Main planning function ───────────────────────────────────────────────────
 
 /**
@@ -292,11 +324,14 @@ export function buildCopyPlan(
       const entryKey = entry.id || String(ei);
       const day = parseInt(String(entry.day ?? ""), 10);
 
+      const targetPlotLabel = getCopyTargetPlotLabel(target);
+
       if (!plantationDate) {
         rows.push({
           targetId: target.farmerId,
           targetName: target.farmerName || target.farmerId,
           targetCropName: target.cropName || "",
+          targetPlotLabel,
           targetPlantationDate: "",
           entryKey,
           day: isNaN(day) ? 0 : day,
@@ -313,6 +348,7 @@ export function buildCopyPlan(
           targetId: target.farmerId,
           targetName: target.farmerName || target.farmerId,
           targetCropName: target.cropName || "",
+          targetPlotLabel,
           targetPlantationDate: plantationDate,
           entryKey,
           day: 0,
@@ -330,6 +366,7 @@ export function buildCopyPlan(
           targetId: target.farmerId,
           targetName: target.farmerName || target.farmerId,
           targetCropName: target.cropName || "",
+          targetPlotLabel,
           targetPlantationDate: plantationDate,
           entryKey,
           day,
@@ -344,6 +381,7 @@ export function buildCopyPlan(
         targetId: target.farmerId,
         targetName: target.farmerName || target.farmerId,
         targetCropName: target.cropName || "",
+        targetPlotLabel,
         targetPlantationDate: plantationDate,
         entryKey,
         day,

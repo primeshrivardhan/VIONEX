@@ -11,6 +11,8 @@ import {
   dateForDay,
   buildCopyPlan,
   makeCopyRecord,
+  getCopyTargetPlotLabel,
+  shouldShowCopyOfflineBanner,
   MAX_TARGETS,
   ScheduleEntry,
   FarmerTarget,
@@ -621,6 +623,73 @@ test("51 plot targets are rejected with too_many_targets", () => {
   const result = buildCopyPlan([entry], tooMany, new Map());
   assertTrue("error" in result, "got too_many_targets error");
   if ("error" in result) assertEquals(result.error, "too_many_targets");
+});
+
+// 10. Preview label keeps plot name/number and acreage for multi-plot same crop
+test("preview targetPlotLabel keeps plot number and acreage for two plots of same crop", () => {
+  const entry = makeEntry({ day: "10", cropName: "द्राक्ष (Grape)" });
+  const plot1 = makeTarget({
+    farmerId: "f-dii",
+    farmerName: "Dii",
+    cropName: "द्राक्ष (Grape)",
+    cropId: "p1",
+    cropIndex: 0,
+    area: "5",
+    plotLabel: "द्राक्ष (Grape) - प्लॉट 1 (5A)",
+    plantationDate: "2026-12-01",
+  });
+  const plot2 = makeTarget({
+    farmerId: "f-dii",
+    farmerName: "Dii",
+    cropName: "द्राक्ष (Grape)",
+    cropId: "p2",
+    cropIndex: 1,
+    area: "3",
+    plotLabel: "द्राक्ष (Grape) - प्लॉट 2 (3A)",
+    plantationDate: "2026-12-05",
+  });
+  const result = buildCopyPlan([entry], [plot1, plot2], new Map());
+  if ("error" in result) throw new Error("got error");
+  assertEquals(result.rows.length, 2);
+  assertEquals(result.rows[0].targetName, "Dii");
+  assertEquals(result.rows[0].targetPlotLabel, "द्राक्ष (Grape) - प्लॉट 1 (5A)");
+  assertEquals(result.rows[1].targetPlotLabel, "द्राक्ष (Grape) - प्लॉट 2 (3A)");
+  // Fallback when plotLabel omitted but area present
+  assertEquals(
+    getCopyTargetPlotLabel({ farmerId: "x", farmerName: "X", plantationDate: "2026-12-01", cropName: "द्राक्ष (Grape)", area: "5" }),
+    "द्राक्ष (Grape) (5A)"
+  );
+  // Saved record remains unaffected by display label
+  const rec = makeCopyRecord(entry, plot1, result.rows[0].date, result.rows[0].day);
+  assertEquals(rec.cropId, "p1");
+  assertEquals(rec.cropName, "द्राक्ष (Grape)");
+});
+
+// 11. Offline banner condition (preview & result)
+test("offline banner only shows when genuinely offline or pending sync", () => {
+  assertFalse(shouldShowCopyOfflineBanner({ isOnline: true }), "preview online hides banner");
+  assertTrue(shouldShowCopyOfflineBanner({ isOnline: false }), "preview offline shows banner");
+  assertFalse(
+    shouldShowCopyOfflineBanner({
+      isOnline: true,
+      saveResult: { created: [{ id: "s1", targetId: "f1", entryKey: "k1" }], failed: [], pending: [] },
+    }),
+    "saved immediately while online hides banner"
+  );
+  assertFalse(
+    shouldShowCopyOfflineBanner({
+      isOnline: false,
+      saveResult: { created: [{ id: "s1", targetId: "f1", entryKey: "k1" }], failed: [], pending: [] },
+    }),
+    "saved immediately even if navigator.onLine stale false hides banner"
+  );
+  assertTrue(
+    shouldShowCopyOfflineBanner({
+      isOnline: true,
+      saveResult: { created: [], failed: [], pending: [{ id: "s2", targetId: "f1", entryKey: "k1" }] },
+    }),
+    "genuinely pending copy keeps banner visible"
+  );
 });
 
 // ─── Summary ────────────────────────────────────────────────────────────────
