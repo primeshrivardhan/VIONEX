@@ -18,6 +18,10 @@ import {
   mapCategory,
   mapModeOfAction,
   formatDose,
+  getSlowSearchMessage,
+  getServerWaitMessage,
+  resolveOnlineSearchFallback,
+  resolveEmptyApiUrlState,
 } from "../src/lib/productAutofill";
 
 let passed = 0;
@@ -219,6 +223,58 @@ assertEqual("Insecticide count is 3", byCategory.get("Insecticide (कीटक�
 // groupByCompany handles empty array
 const emptyGroups = groupByCompany([]);
 assertEqual("empty array: All is 0", emptyGroups.get("All"), 0);
+
+// ════════════════════════════════════════════════════════════════════════
+// 10. resolveOnlineSearchFallback / getSlowSearchMessage
+// ════════════════════════════════════════════════════════════════════════
+console.log("\n[ resolveOnlineSearchFallback / getSlowSearchMessage ]");
+
+const localFixtures = [
+  { brandName: "Coragen", companyName: "FMC" },
+  { brandName: "Exponus", companyName: "BASF" },
+];
+
+const timeoutResEn = resolveOnlineSearchFallback({
+  error: new Error("Request timed out after 45s"),
+  localResults: localFixtures,
+  isEn: true,
+});
+assertEqual("timeout keeps local results", timeoutResEn.results.length, 2);
+assertEqual("timeout keeps first item", timeoutResEn.results[0].brandName, "Coragen");
+assertEqual("timeout detected", timeoutResEn.isTimeout, true);
+assertEqual(
+  "EN slow-search message",
+  timeoutResEn.message,
+  "Online search is slow right now. Local results are shown below. Try again in a minute."
+);
+
+const timeoutResMr = resolveOnlineSearchFallback({
+  error: { name: "AbortError", message: "The user aborted a request." },
+  localResults: localFixtures,
+  isEn: false,
+});
+assertEqual("AbortError detected as timeout", timeoutResMr.isTimeout, true);
+assertEqual("MR slow-search message matches helper", timeoutResMr.message, getSlowSearchMessage(false));
+assertEqual("AbortError preserves local results", timeoutResMr.results.length, 2);
+
+const emptyApiEn = resolveEmptyApiUrlState(true);
+assertEqual("empty apiUrl resets isSearching", emptyApiEn.isSearching, false);
+assertEqual("empty apiUrl sets EN slow-search message", emptyApiEn.searchError, getSlowSearchMessage(true));
+const emptyApiMr = resolveEmptyApiUrlState(false);
+assertEqual("empty apiUrl MR resets isSearching", emptyApiMr.isSearching, false);
+assertEqual("empty apiUrl sets MR slow-search message", emptyApiMr.searchError, getSlowSearchMessage(false));
+
+// ════════════════════════════════════════════════════════════════════════
+// 11. getServerWaitMessage (Advisory & Alerts neutral wait message)
+// ════════════════════════════════════════════════════════════════════════
+console.log("\n[ getServerWaitMessage ]");
+
+const waitEn = getServerWaitMessage(true);
+const waitMr = getServerWaitMessage(false);
+assertEqual("wait EN exact", waitEn, "Server is slow right now. Please try again in a minute.");
+assertEqual("wait MR exact", waitMr, "सर्व्हर सध्या धीमा आहे. कृपया एका मिनिटानंतर पुन्हा प्रयत्न करा.");
+assert("wait EN does not mention Local results", !waitEn.includes("Local results"));
+assert("wait MR does not mention Local results", !waitMr.includes("Local results") && !waitMr.includes("स्थानिक निकाल"));
 
 // ════════════════════════════════════════════════════════════════════════
 // SUMMARY

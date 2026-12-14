@@ -916,12 +916,27 @@ export default function App() {
     }
   };
 
+  const [language, setLanguage] = useState<"mr" | "en">(() => {
+    const saved = localStorage.getItem("vionex-app-language");
+    return (saved === "en" || saved === "mr") ? saved : "mr";
+  });
+
+  const isEn = language === "en";
+
+  const toggleLanguage = useCallback(() => {
+    const nextLang = language === "mr" ? "en" : "mr";
+    setLanguage(nextLang);
+    localStorage.setItem("vionex-app-language", nextLang);
+  }, [language]);
+
   const weatherAlerts = useMemo(() => {
     try {
       if (!alerts || alerts.length === 0) {
         return [{
           id: 'default',
-          text: "VIONEX: सुरक्षित शेती, समृद्ध शेतकरी - नवीन हवामान अलर्टसाठी येथे लक्ष ठेवा.",
+          text: isEn
+            ? "VIONEX: Safe farming, prosperous farmer - Watch here for new weather alerts."
+            : "VIONEX: सुरक्षित शेती, समृद्ध शेतकरी - नवीन हवामान अलर्टसाठी येथे लक्ष ठेवा.",
           icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
         }];
       }
@@ -962,7 +977,9 @@ export default function App() {
       if (displayAlerts.length === 0) {
         return [{
           id: 'default',
-          text: "सध्या आपल्या विभागासाठी कोणतीही नवीन सतर्कता नाही. पीक सुरक्षित आहे.",
+          text: isEn
+            ? "No new alerts for your area right now. Crops are safe."
+            : "सध्या आपल्या विभागासाठी कोणतीही नवीन सतर्कता नाही. पीक सुरक्षित आहे.",
           icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
         }];
       }
@@ -971,7 +988,9 @@ export default function App() {
         const timeVal = alert?.createdAt;
         const time = typeof timeVal === 'number' ? timeVal : (timeVal ? new Date(timeVal).getTime() : 0);
         const displayTime = time > 0 
-          ? `(दि. ${new Date(time).toLocaleDateString('mr-IN', { day: '2-digit', month: 'short' })})`
+          ? (isEn
+              ? `(${new Date(time).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})`
+              : `(दि. ${new Date(time).toLocaleDateString('mr-IN', { day: '2-digit', month: 'short' })})`)
           : "";
         return {
           id: alert.id,
@@ -983,7 +1002,7 @@ export default function App() {
       console.warn("weatherAlerts memo error:", err);
       return [];
     }
-  }, [alerts, currentUser, lastRefresh]);
+  }, [alerts, currentUser, lastRefresh, isEn]);
 
   const [view, setView] = useState<
     | "dashboard"
@@ -1020,17 +1039,6 @@ export default function App() {
 
   const [selectedCrop, setSelectedCrop] = useState<Crop | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-
-  const [language, setLanguage] = useState<"mr" | "en">(() => {
-    const saved = localStorage.getItem("vionex-app-language");
-    return (saved === "en" || saved === "mr") ? saved : "mr";
-  });
-
-  const toggleLanguage = useCallback(() => {
-    const nextLang = language === "mr" ? "en" : "mr";
-    setLanguage(nextLang);
-    localStorage.setItem("vionex-app-language", nextLang);
-  }, [language]);
 
   const [editingFarmerIndex, setEditingFarmerIndex] = useState<number | null>(null);
   const [highlightedProductId, setHighlightedProductId] = useState<string | null>(null);
@@ -1601,8 +1609,6 @@ export default function App() {
     }
   }, [activeTab, view, pushCurrentStateToHistory]);
 
-  const isEn = language === "en";
-
   const navItems = useMemo(() => {
     return [
       { id: "dashboard", label: isEn ? "Dashboard" : "डॅशबोर्ड", icon: LayoutDashboard }, // Always visible for admin/users
@@ -1613,7 +1619,7 @@ export default function App() {
       { id: "dealers", label: isEn ? "Dealers" : "डीलर", icon: Store },
       { id: "consultants", label: isEn ? "Consultants" : "कन्सल्टंट", icon: UserCheck },
       { id: "masterSchedules", label: isEn ? "Master Schedules" : "मास्टर शेड्युल", icon: CalendarDays },
-      { id: "settings", label: "Settings", icon: Settings }, // Filterable settings
+      { id: "settings", label: isEn ? "Settings" : "सेटिंग्ज", icon: Settings }, // Filterable settings
       { id: "location-mapping", label: isEn ? "Location Mapping" : "लोकेशन मॅपिंग", icon: MapPin },
       { id: "admin", label: isEn ? "Admin" : "ऍडमिन", icon: Shield },
     ].filter((item) => {
@@ -2503,7 +2509,7 @@ export default function App() {
                 <button
                   onClick={handleLogout}
                   className="p-2 ml-1 hover:bg-red-700/30 rounded-lg transition-colors"
-                  title="Logout"
+                  title={isEn ? "Logout" : "लॉग आउट"}
                 >
                   <LogOut className="w-5 h-5 text-emerald-200" />
                 </button>
@@ -2596,10 +2602,10 @@ export default function App() {
                   className="w-full flex items-center justify-center gap-3 px-4 py-3 bg-red-50 text-red-600 hover:bg-red-100 rounded-xl transition-all font-black text-sm border border-red-100"
                 >
                   <LogOut className="w-5 h-5" />
-                  <span>लॉग आउट (Logout)</span>
+                  <span>{isEn ? "Logout" : "लॉग आउट"}</span>
                 </button>
                 <div className="text-[10px] text-slate-400 font-bold text-center pt-2 italic">
-                  VIONEX Smart Farming v2.1
+                  {isEn ? "VIONEX Smart Farming" : "VIONEX स्मार्ट फार्मिंग"} v{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.2.9"}
                 </div>
               </div>
             </aside>
@@ -2640,6 +2646,7 @@ export default function App() {
               <AdvisoryView
                 crop={selectedCrop}
                 alerts={alerts}
+                language={language}
                 onBack={() => {
                   handleBack();
                   setSelectedCrop(null);
@@ -2762,6 +2769,7 @@ export default function App() {
                     : undefined
                 }
                 products={displayProducts}
+                language={language}
                 onSave={async (data) => {
                   const productName = data.brandName || data.name || "उत्पादन";
                   try {
@@ -3120,6 +3128,7 @@ export default function App() {
                     onAddAlert={handleAddAlert}
                     onDeleteAlert={handleDeleteAlert}
                     permissions={currentUser?.permissions}
+                    language={language}
                   />
                 </LocalErrorBoundary>
               </div>
@@ -3375,6 +3384,7 @@ export default function App() {
                   <DealersView
                     dealers={displayDealers}
                     allDealers={dealers}
+                    language={language}
                     onAddDealer={async (dealerData) => {
                       const code = generateVillageCode(dealerData.state || "Maharashtra", dealerData.district, dealerData.taluka, dealerData.village);
                       const existingDealer = (dealers || []).find((d) => {

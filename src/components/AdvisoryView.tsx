@@ -15,14 +15,24 @@ import {
 import Markdown from "react-markdown";
 import { getApiUrl, getAuthHeaders } from "../lib/config";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
+import { getServerWaitMessage } from "../lib/productAutofill";
 
 interface Props {
   crop: Crop;
   onBack: () => void;
   alerts: AlertType[];
+  language?: "mr" | "en";
 }
 
-export default function AdvisoryView({ crop, onBack, alerts }: Props) {
+export default function AdvisoryView({ crop, onBack, alerts, language }: Props) {
+  const isEn = (() => {
+    if (language) return language === "en";
+    try {
+      return typeof window !== "undefined" && localStorage.getItem("vionex-app-language") === "en";
+    } catch {
+      return false;
+    }
+  })();
   const [issue, setIssue] = useState("");
   const [advice, setAdvice] = useState<string | null>(() => {
     return localStorage.getItem(`krushi-mitra-advice-${crop.id}`);
@@ -176,10 +186,7 @@ export default function AdvisoryView({ crop, onBack, alerts }: Props) {
             </p>
             {isWaking && (
               <p className="text-[11px] text-slate-300 mt-2 text-center">
-                सर्व्हर सुरू होत आहे, यास एक मिनिट लागू शकतो<br />
-                <span className="text-[10px] text-slate-400 font-sans">
-                  (Server is waking up, this can take up to a minute)
-                </span>
+                {getServerWaitMessage(isEn)}
               </p>
             )}
           </div>

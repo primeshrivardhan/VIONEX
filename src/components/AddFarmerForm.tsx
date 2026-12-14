@@ -913,7 +913,7 @@ export default function AddFarmerForm({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
                   >
-                    🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+                    🗺 {isEn ? "View on map" : "नकाशावर पहा"}
                   </a>
                 )}
                 <div className="flex items-center justify-end gap-2 pt-1">
@@ -987,7 +987,7 @@ export default function AddFarmerForm({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline pt-0.5"
                   >
-                    🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+                    🗺 {isEn ? "View on map" : "नकाशावर पहा"}
                   </a>
                 )}
 
@@ -1024,7 +1024,7 @@ export default function AddFarmerForm({
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-[10px] text-blue-600 underline"
             >
-              🗺 {isEn ? "View on map" : "नकाशावर पहा / View on map"}
+              🗺 {isEn ? "View on map" : "नकाशावर पहा"}
             </a>
           </div>
         )}

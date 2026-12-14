@@ -648,7 +648,7 @@ export default function DealersView({
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 mb-4 flex justify-between items-center gap-3">
         <h2 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2 whitespace-nowrap overflow-hidden">
           <Store className="w-4 h-4 text-indigo-600 shrink-0" />
-          <span className="truncate">Dealer Network ({filteredDealers.length})</span>
+          <span className="truncate">{isEn ? "Dealer Network" : "डीलर नेटवर्क"} ({filteredDealers.length})</span>
         </h2>
         {(!isFarmerView && permissions?.dealerAdd !== false) && (
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -681,7 +681,7 @@ export default function DealersView({
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
         <input
           type="text"
-          placeholder="दुकान, डीलरचे नाव, मोबाईल किंवा तालुका शोधा..."
+          placeholder={isEn ? "Search shop, dealer name, mobile or taluka..." : "दुकान, डीलरचे नाव, मोबाईल किंवा तालुका शोधा..."}
           className="w-full pl-10 pr-4 py-2 rounded-lg border border-slate-200 bg-white focus:ring-1 focus:ring-indigo-500 outline-none text-xs sm:text-sm"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
@@ -691,14 +691,18 @@ export default function DealersView({
       {filteredDealers.length === 0 ? (
         <div className="flex flex-col items-center justify-center p-12 bg-white rounded-2xl shadow-sm border border-slate-200 text-center">
           <Store className="w-16 h-16 text-slate-300 mb-4 animate-pulse" />
-          <h3 className="text-base font-bold text-slate-800 mb-1">कोणतेही डीलर सापडले नाहीत</h3>
-          <p className="text-xs text-slate-500 mb-6">कृपया डीलरची नोंदणी करून नेटवर्क वाढवा.</p>
+          <h3 className="text-base font-bold text-slate-800 mb-1">
+            {isEn ? "No dealers found" : "कोणतेही डीलर सापडले नाहीत"}
+          </h3>
+          <p className="text-xs text-slate-500 mb-6">
+            {isEn ? "Please add a dealer to grow your network." : "कृपया डीलरची नोंदणी करून नेटवर्क वाढवा."}
+          </p>
           {!isFarmerView && (
             <button
               onClick={handleOpenAddForm}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-md transition-all"
             >
-              पहिला डीलर जोडा
+              {isEn ? "Add First Dealer" : "पहिला डीलर जोडा"}
             </button>
           )}
         </div>
@@ -740,7 +744,7 @@ export default function DealersView({
                   <div className="flex items-start gap-2">
                     <MapPin className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                     <span className="break-words leading-snug">
-                      {dealer.village}, ता. {dealer.taluka}, जि. {dealer.district}{dealer.state ? `, ${dealer.state}` : ""}
+                      {dealer.village}, {isEn ? "Tal." : "ता."} {dealer.taluka}, {isEn ? "Dist." : "जि."} {dealer.district}{dealer.state ? `, ${dealer.state}` : ""}
                       {dealer.pincode && ` - ${dealer.pincode}`}
                     </span>
                   </div>
@@ -1121,7 +1125,7 @@ export default function DealersView({
                       ) : (
                         <>
                           <MapPin className="w-4 h-4 text-[#4c35de]" />
-                          <span>Use My Location (माझे अचूक लोकेशन वापरा)</span>
+                          <span>{isEn ? "Use My Location" : "माझे अचूक लोकेशन वापरा"}</span>
                         </>
                       )}
                     </button>
@@ -1159,14 +1163,14 @@ export default function DealersView({
                                 disabled={isDetectingLocation}
                                 className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold cursor-pointer"
                               >
-                                पुन्हा प्रयत्न करा
+                                {isEn ? "Retry" : "पुन्हा प्रयत्न करा"}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setLocationResult(null)}
                                 className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
                               >
-                                हटवा
+                                {isEn ? "Clear" : "हटवा"}
                               </button>
                             </div>
                           </div>
@@ -1185,8 +1189,8 @@ export default function DealersView({
                               {locationResult && (
                                 <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${locationResult?.isApproximate ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                                   {locationResult.accuracyM != null
-                                    ? `±${locationResult.accuracyM} मी`
-                                    : "अचूकता उपलब्ध नाही / accuracy unknown"}
+                                    ? `±${locationResult.accuracyM} ${isEn ? "m" : "मी"}`
+                                    : (isEn ? "accuracy unknown" : "अचूकता उपलब्ध नाही")}
                                 </span>
                               )}
                             </div>
@@ -1215,7 +1219,7 @@ export default function DealersView({
                                   rel="noopener noreferrer"
                                   className="text-[10px] text-blue-600 underline"
                                 >
-                                  🗺 नकाशावर पहा / View on map
+                                  🗺 {isEn ? "View on map" : "नकाशावर पहा"}
                                 </a>
                               </div>
                             )}
@@ -1227,7 +1231,7 @@ export default function DealersView({
                                 disabled={isDetectingLocation}
                                 className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold cursor-pointer"
                               >
-                                पुन्हा शोधा
+                                {isEn ? "Retry" : "पुन्हा शोधा"}
                               </button>
                               <button
                                 type="button"
@@ -1237,7 +1241,7 @@ export default function DealersView({
                                 }}
                                 className="px-2 py-0.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
                               >
-                                काढून टाका
+                                {isEn ? "Clear" : "काढून टाका"}
                               </button>
                             </div>
                           </div>

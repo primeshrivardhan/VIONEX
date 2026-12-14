@@ -818,7 +818,7 @@ export default function CopyScheduleModal({
                   </div>
 
                   {/* Offline notice */}
-                  {shouldShowCopyOfflineBanner({ isOnline: isDeviceOnline }) && (
+                  {shouldShowCopyOfflineBanner({ isOnline: isDeviceOnline, saveResult }) && (
                     <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                       <span className="text-[10px] text-amber-700 font-bold">

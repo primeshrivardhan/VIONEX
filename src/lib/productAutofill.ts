@@ -416,3 +416,51 @@ export function findDuplicate(
     }) ?? null
   );
 }
+
+// ─── Slow / timed-out online search fallback ──────────────────────────────────
+export const SLOW_SEARCH_MESSAGES = {
+  en: "Online search is slow right now. Local results are shown below. Try again in a minute.",
+  mr: "ऑनलाइन शोध सध्या संथ आहे. खाली स्थानिक निकाल दाखवले आहेत. एक मिनिटाने पुन्हा प्रयत्न करा.",
+} as const;
+
+export function getSlowSearchMessage(isEn: boolean): string {
+  return isEn ? SLOW_SEARCH_MESSAGES.en : SLOW_SEARCH_MESSAGES.mr;
+}
+
+export const SERVER_WAIT_MESSAGES = {
+  en: "Server is slow right now. Please try again in a minute.",
+  mr: "सर्व्हर सध्या धीमा आहे. कृपया एका मिनिटानंतर पुन्हा प्रयत्न करा.",
+} as const;
+
+export function getServerWaitMessage(isEn: boolean): string {
+  return isEn ? SERVER_WAIT_MESSAGES.en : SERVER_WAIT_MESSAGES.mr;
+}
+
+export function isSearchTimeoutError(error: unknown): boolean {
+  const name = (error as any)?.name || "";
+  const message = typeof error === "string" ? error : (error as any)?.message || "";
+  return name === "AbortError" || /timed?\s*out/i.test(String(message));
+}
+
+export function resolveOnlineSearchFallback<T>(options: {
+  error: unknown;
+  localResults: T[];
+  isEn: boolean;
+}): { results: T[]; message: string; isTimeout: boolean } {
+  const isTimeout = isSearchTimeoutError(options.error);
+  return {
+    results: Array.isArray(options.localResults) ? options.localResults : [],
+    message: getSlowSearchMessage(options.isEn),
+    isTimeout,
+  };
+}
+
+export function resolveEmptyApiUrlState(isEn: boolean): {
+  isSearching: false;
+  searchError: string;
+} {
+  return {
+    isSearching: false,
+    searchError: getSlowSearchMessage(isEn),
+  };
+}

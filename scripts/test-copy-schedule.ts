@@ -666,9 +666,25 @@ test("preview targetPlotLabel keeps plot number and acreage for two plots of sam
 });
 
 // 11. Offline banner condition (preview & result)
-test("offline banner only shows when genuinely offline or pending sync", () => {
-  assertFalse(shouldShowCopyOfflineBanner({ isOnline: true }), "preview online hides banner");
-  assertTrue(shouldShowCopyOfflineBanner({ isOnline: false }), "preview offline shows banner");
+test("preview online with null saveResult hides offline banner", () => {
+  assertFalse(shouldShowCopyOfflineBanner({ isOnline: true, saveResult: null }), "preview online with no pending hides banner");
+});
+
+test("preview online with empty pending list hides offline banner", () => {
+  assertFalse(
+    shouldShowCopyOfflineBanner({
+      isOnline: true,
+      saveResult: { created: [], failed: [], pending: [] },
+    }),
+    "online with empty pending list hides banner"
+  );
+});
+
+test("preview offline shows offline banner", () => {
+  assertTrue(shouldShowCopyOfflineBanner({ isOnline: false, saveResult: null }), "preview offline shows banner");
+});
+
+test("saved immediately hides banner even if navigator.onLine stale false", () => {
   assertFalse(
     shouldShowCopyOfflineBanner({
       isOnline: true,
@@ -683,6 +699,9 @@ test("offline banner only shows when genuinely offline or pending sync", () => {
     }),
     "saved immediately even if navigator.onLine stale false hides banner"
   );
+});
+
+test("genuinely pending copy keeps offline banner visible", () => {
   assertTrue(
     shouldShowCopyOfflineBanner({
       isOnline: true,

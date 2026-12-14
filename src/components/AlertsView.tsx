@@ -24,6 +24,7 @@ import { saveItem } from "../lib/data-sync";
 import { getApiUrl, getAuthHeaders } from "../lib/config";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
 import { getSmartLocation } from "../lib/geo-helper";
+import { getServerWaitMessage } from "../lib/productAutofill";
 
 interface Props {
   alerts: Alert[];
@@ -33,9 +34,18 @@ interface Props {
   onDeleteAlert?: (id: string) => void;
   farmers?: any[];
   permissions?: any;
+  language?: "mr" | "en";
 }
 
-export default function AlertsView({ alerts, currentUser, currentCoords, onAddAlert, onDeleteAlert, farmers = [], permissions }: Props) {
+export default function AlertsView({ alerts, currentUser, currentCoords, onAddAlert, onDeleteAlert, farmers = [], permissions, language }: Props) {
+  const isEn = (() => {
+    if (language) return language === "en";
+    try {
+      return typeof window !== "undefined" && localStorage.getItem("vionex-app-language") === "en";
+    } catch {
+      return false;
+    }
+  })();
   const [filterType, setFilterType] = useState<string>("all");
   const [filterRead, setFilterRead] = useState<string>("all");
   const [filterCrop, setFilterCrop] = useState<string>("all");
@@ -196,7 +206,7 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
       if (!auto) {
         setAiError(
           isTimeout
-            ? "सर्व्हर प्रतिसाद वेळेत आला नाही. सर्व्हर सुरू होत असावा, कृपया पुन्हा प्रयत्न करा (Request timed out. Server is waking up, please retry)."
+            ? getServerWaitMessage(isEn)
             : "AI कडून लाइव्ह डेटा मिळवण्यात अडचण आली (Failed to fetch live AI alerts)."
         );
       }
@@ -462,10 +472,7 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
           <div className="mb-4 p-3 bg-emerald-50 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 flex items-center gap-2 animate-pulse">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
             <div>
-              <span>सर्व्हर सुरू होत आहे, यास एक मिनिट लागू शकतो</span>
-              <span className="block text-[11px] font-normal text-emerald-600">
-                (Server is waking up, this can take up to a minute)
-              </span>
+              <span>{getServerWaitMessage(isEn)}</span>
             </div>
           </div>
         )}

@@ -14,6 +14,9 @@ import {
   groupByCompany,
   groupByCategory,
   normalizeSearchQuery,
+  getSlowSearchMessage,
+  resolveOnlineSearchFallback,
+  resolveEmptyApiUrlState,
 } from "../lib/productAutofill";
 
 
@@ -168,6 +171,7 @@ interface AddProductFormProps {
   products?: any[];
   onSave: (productData: any) => void;
   onCancel: () => void;
+  language?: "mr" | "en";
 }
 
 const productCategories = [
@@ -570,7 +574,16 @@ export default function AddProductForm({
   products = [],
   onSave,
   onCancel,
+  language,
 }: AddProductFormProps) {
+  const isEn = (() => {
+    if (language) return language === "en";
+    try {
+      return typeof window !== "undefined" && localStorage.getItem("vionex-app-language") === "en";
+    } catch {
+      return false;
+    }
+  })();
   const [searchTerm, setSearchTerm] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [onlineResults, setOnlineResults] = useState<any[]>([]);
@@ -952,6 +965,9 @@ export default function AddProductForm({
     let responseData: any = null;
     const apiUrl = getApiUrl("/api/search-products");
     if (!apiUrl) {
+      const emptyState = resolveEmptyApiUrlState(isEn);
+      setIsSearching(emptyState.isSearching);
+      setSearchError(emptyState.searchError);
       return { products: [], source: "backup", count: 0 };
     }
 
@@ -1043,7 +1059,12 @@ export default function AddProductForm({
         console.error("Failed to log error to Firestore:", logErr);
       }
 
-      setSearchError("ऑनलाइन शोध सेवा तात्पुरती अनुपलब्ध आहे. परंतु आपल्यासाठी स्थानिक डेटाबेसमधून दर्जेदार पर्याय खाली उपलब्ध आहेत.");
+      const fallback = resolveOnlineSearchFallback({
+        error: lastError,
+        localResults: localSuggestions,
+        isEn,
+      });
+      setSearchError(fallback.message);
     }
 
     setIsSearching(false);
@@ -1264,11 +1285,8 @@ export default function AddProductForm({
                     </p>
                   </div>
                   {isWaking && (
-                    <p className="text-[10px] text-slate-500 text-center">
-                      सर्व्हर सुरू होत आहे, 30–50 सेकंद लागू शकतात<br />
-                      <span className="text-[9px] text-slate-400 font-sans">
-                        (Server is waking up, this can take 30–50 seconds)
-                      </span>
+                    <p className="text-[10px] text-amber-700 font-medium text-center">
+                      {getSlowSearchMessage(isEn)}
                     </p>
                   )}
                 </div>
