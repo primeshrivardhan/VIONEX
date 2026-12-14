@@ -47,7 +47,7 @@ function assertTrue(label: string, condition: boolean): void {
 }
 
 console.log("\n── Constants & role guards ──");
-assert("SEED_PRODUCTS_ENABLED is true", SEED_PRODUCTS_ENABLED, true);
+assert("SEED_PRODUCTS_ENABLED is false", SEED_PRODUCTS_ENABLED, false);
 assert("SEED_FLAG_KEY matches", SEED_FLAG_KEY, "vionex_seed_products_v1");
 assertTrue("admin type allowed", isSeedAllowedUser({ type: "admin", data: { id: "a1" } }));
 assertTrue("user with admin role allowed", isSeedAllowedUser({ type: "user", data: { role: "admin" } }));

@@ -24,7 +24,7 @@ import { saveItem } from "../lib/data-sync";
 import { getApiUrl, getAuthHeaders } from "../lib/config";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
 import { getSmartLocation } from "../lib/geo-helper";
-import { getServerWaitMessage } from "../lib/productAutofill";
+import { getServerWaitMessage, resolveAdviceStatus, AdviceFetchPhase } from "../lib/productAutofill";
 
 interface Props {
   alerts: Alert[];
@@ -50,7 +50,8 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
   const [filterRead, setFilterRead] = useState<string>("all");
   const [filterCrop, setFilterCrop] = useState<string>("all");
   const [isPersonalized, setIsPersonalized] = useState<boolean>(false);
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [aiFetchPhase, setAiFetchPhase] = useState<AdviceFetchPhase>("idle");
+  const adviceStatus = resolveAdviceStatus(aiFetchPhase);
   const [prevAlertsLength, setPrevAlertsLength] = useState(alerts.length);
   const [showAddForm, setShowAddForm] = useState(false);
   const [isFetchingAI, setIsFetchingAI] = useState(false);
@@ -120,17 +121,6 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
     }
   }, [alerts, prevAlertsLength, currentUser]);
 
-  useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
-
   // Helper to calculate distance in KM between two coordinates
   const getDistance = (lat1: number, lon1: number, lat2: number, lon2: number) => {
     const R = 6371; // Radius of the earth in km
@@ -162,16 +152,14 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
   };
 
   const handleFetchAIAlerts = async (auto = false) => {
-    if (isOffline) {
-      if (!auto) setAiError("इंटरनेट कनेक्शन तपासा (You are offline).");
-      return;
-    }
     const apiUrl = getApiUrl("/api/generate-crop-alerts");
     if (!apiUrl) {
-      if (!auto) setAiError("बॅकएंड सर्व्हर अजून कॉन्फिगर केलेला नाही (Backend server not configured yet).");
+      setAiFetchPhase("idle");
+      setAiError("बॅकएंड सर्व्हर अजून कॉन्फिगर केलेला नाही (Backend server not configured yet).");
       return;
     }
     setIsFetchingAI(true);
+    setAiFetchPhase("loading");
     setIsWaking(false);
     setAiError("");
     try {
@@ -201,15 +189,15 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
         });
         localStorage.setItem("last_ai_alert_fetch", Date.now().toString());
       }
+      setAiFetchPhase("loaded");
     } catch (err: any) {
       const isTimeout = err?.name === 'AbortError' || err?.message?.includes('timed out') || err?.message?.includes('aborted');
-      if (!auto) {
-        setAiError(
-          isTimeout
-            ? getServerWaitMessage(isEn)
-            : "AI कडून लाइव्ह डेटा मिळवण्यात अडचण आली (Failed to fetch live AI alerts)."
-        );
-      }
+      setAiFetchPhase("failed");
+      setAiError(
+        isTimeout
+          ? getServerWaitMessage(isEn)
+          : "AI कडून लाइव्ह डेटा मिळवण्यात अडचण आली (Failed to fetch live AI alerts)."
+      );
     } finally {
       setIsFetchingAI(false);
     }
@@ -217,14 +205,12 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
 
   useEffect(() => {
     // Auto-fetch for all users to ensure fresh data, cached on the server for 6 hours
-    if (!isOffline) {
-      const lastFetch = localStorage.getItem("last_ai_alert_fetch");
-      const hrsPassed = lastFetch ? (Date.now() - parseInt(lastFetch)) / (1000 * 60 * 60) : 999;
-      if (hrsPassed > 6) {
-        handleFetchAIAlerts(true);
-      }
+    const lastFetch = localStorage.getItem("last_ai_alert_fetch");
+    const hrsPassed = lastFetch ? (Date.now() - parseInt(lastFetch)) / (1000 * 60 * 60) : 999;
+    if (hrsPassed > 6) {
+      handleFetchAIAlerts(true);
     }
-  }, [isOffline]);
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -440,7 +426,7 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
               <>
                 <button 
                   onClick={() => handleFetchAIAlerts(false)}
-                  disabled={isFetchingAI || isOffline}
+                  disabled={adviceStatus.isFetchButtonDisabled}
                   className={`py-2 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm transition-all flex items-center gap-2 ${
                     isFetchingAI ? 'bg-slate-300 text-slate-500 cursor-not-allowed' : 'bg-emerald-600 text-white hover:bg-emerald-500'
                   }`}
@@ -459,7 +445,7 @@ export default function AlertsView({ alerts, currentUser, currentCoords, onAddAl
               </>
             )}
 
-            {isOffline && (
+            {adviceStatus.showOfflineBadge && (
               <div className="bg-slate-100 text-slate-600 px-3 py-1.5 rounded-full text-xs font-bold border border-slate-200 inline-flex items-center gap-1.5 self-start md:self-auto">
                 <CloudRain className="w-3.5 h-3.5" />
                 ऑनलॉईन नाही (Offline Mode)

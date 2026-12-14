@@ -1,7 +1,7 @@
 import { collection, doc, getDocsFromServer, runTransaction } from "firebase/firestore";
 import { standardizeCompanyName } from "./company-helper";
 
-export const SEED_PRODUCTS_ENABLED = true;
+export const SEED_PRODUCTS_ENABLED = false;
 export const SEED_FLAG_KEY = "vionex_seed_products_v1";
 
 export type SeedSkipReason =

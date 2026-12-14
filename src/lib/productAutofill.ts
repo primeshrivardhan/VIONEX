@@ -464,3 +464,17 @@ export function resolveEmptyApiUrlState(isEn: boolean): {
     searchError: getSlowSearchMessage(isEn),
   };
 }
+
+export type AdviceFetchPhase = "idle" | "loading" | "failed" | "loaded";
+
+export function resolveAdviceStatus(phase: AdviceFetchPhase): {
+  showOfflineBadge: boolean;
+  showRetry: boolean;
+  isFetchButtonDisabled: boolean;
+} {
+  return {
+    showOfflineBadge: phase === "failed",
+    showRetry: phase === "failed",
+    isFetchButtonDisabled: phase === "loading",
+  };
+}

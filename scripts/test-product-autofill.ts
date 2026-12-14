@@ -22,6 +22,7 @@ import {
   getServerWaitMessage,
   resolveOnlineSearchFallback,
   resolveEmptyApiUrlState,
+  resolveAdviceStatus,
 } from "../src/lib/productAutofill";
 
 let passed = 0;
@@ -275,6 +276,31 @@ assertEqual("wait EN exact", waitEn, "Server is slow right now. Please try again
 assertEqual("wait MR exact", waitMr, "सर्व्हर सध्या धीमा आहे. कृपया एका मिनिटानंतर पुन्हा प्रयत्न करा.");
 assert("wait EN does not mention Local results", !waitEn.includes("Local results"));
 assert("wait MR does not mention Local results", !waitMr.includes("Local results") && !waitMr.includes("स्थानिक निकाल"));
+
+// ════════════════════════════════════════════════════════════════════════
+// 12. resolveAdviceStatus (AI Advice & Alerts loading/failed/loaded states)
+// ════════════════════════════════════════════════════════════════════════
+console.log("\n[ resolveAdviceStatus ]");
+
+const adviceIdle = resolveAdviceStatus("idle");
+assertEqual("idle hides Offline badge", adviceIdle.showOfflineBadge, false);
+assertEqual("idle hides Retry", adviceIdle.showRetry, false);
+assertEqual("idle enables fetch button", adviceIdle.isFetchButtonDisabled, false);
+
+const adviceLoading = resolveAdviceStatus("loading");
+assertEqual("loading hides Offline badge", adviceLoading.showOfflineBadge, false);
+assertEqual("loading hides Retry", adviceLoading.showRetry, false);
+assertEqual("loading disables fetch button", adviceLoading.isFetchButtonDisabled, true);
+
+const adviceFailed = resolveAdviceStatus("failed");
+assertEqual("failed shows Offline badge", adviceFailed.showOfflineBadge, true);
+assertEqual("failed shows Retry", adviceFailed.showRetry, true);
+assertEqual("failed enables fetch button for retry", adviceFailed.isFetchButtonDisabled, false);
+
+const adviceLoaded = resolveAdviceStatus("loaded");
+assertEqual("loaded hides Offline badge", adviceLoaded.showOfflineBadge, false);
+assertEqual("loaded hides Retry", adviceLoaded.showRetry, false);
+assertEqual("loaded enables fetch button", adviceLoaded.isFetchButtonDisabled, false);
 
 // ════════════════════════════════════════════════════════════════════════
 // SUMMARY

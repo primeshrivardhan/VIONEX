@@ -15,7 +15,7 @@ import {
 import Markdown from "react-markdown";
 import { getApiUrl, getAuthHeaders } from "../lib/config";
 import { fetchWithTimeout } from "../lib/fetchWithTimeout";
-import { getServerWaitMessage } from "../lib/productAutofill";
+import { getServerWaitMessage, resolveAdviceStatus, AdviceFetchPhase } from "../lib/productAutofill";
 
 interface Props {
   crop: Crop;
@@ -40,9 +40,8 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
   const [loading, setLoading] = useState(false);
   const [isWaking, setIsWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState(() =>
-    typeof navigator !== "undefined" ? navigator.onLine : true,
-  );
+  const [fetchPhase, setFetchPhase] = useState<AdviceFetchPhase>("idle");
+  const adviceStatus = resolveAdviceStatus(fetchPhase);
 
   const weatherAlerts = useMemo(() => [
     { text: "पुढील ४८ तासांत पावसाची १०% शक्यता. फवारणी नियोजनात खबरदारी घ्या.", type: "weather", icon: <CloudRain className="w-3 h-3" /> },
@@ -51,42 +50,16 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
     { text: "तापमानात वाढ होत असल्याने पाण्याचे नियोजन वेळेवर करा.", type: "temp", icon: <AlertTriangle className="w-3 h-3" /> }
   ], []);
 
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
-
   const fetchAdvice = async (customIssue?: string) => {
-    if (!navigator.onLine) {
-      if (advice) {
-        setError(
-          "तुम्ही सध्या ऑफलाईन आहात. आधी जतन केलेला सल्ला दाखवला जात आहे.",
-        );
-      } else {
-        setError(
-          "तुम्ही सध्या ऑफलाईन आहात. माहिती मिळवण्यासाठी इंटरनेट कनेक्टिव्हिटीची आवश्यकता आहे.",
-        );
-      }
-      return;
-    }
-
     const apiUrl = getApiUrl("/api/advice");
     if (!apiUrl) {
-      if (!advice) {
-        setError("कृषी सल्लागार ऑनलाइन सेवा सध्या उपलब्ध नाही (Backend advisory service not configured yet).");
-      }
+      setFetchPhase("idle");
+      setError("कृषी सल्लागार ऑनलाइन सेवा सध्या उपलब्ध नाही (Backend advisory service not configured yet).");
       return;
     }
 
     setLoading(true);
+    setFetchPhase("loading");
     setIsWaking(false);
     setError(null);
     try {
@@ -108,8 +81,10 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
 
       setAdvice(data.advice);
       localStorage.setItem(`krushi-mitra-advice-${crop.id}`, data.advice);
+      setFetchPhase("loaded");
       if (!customIssue) setIssue("");
     } catch (err: any) {
+      setFetchPhase("failed");
       if (advice) {
         setError(
           "नवीन माहिती मिळवताना अडचण आली. जुना सल्ला दाखवला जात आहे: " +
@@ -124,21 +99,12 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
   };
 
   useEffect(() => {
-    // Fetch advice on mount only if there's no cached advice or if we are online
-    if (!advice || isOnline) {
-      fetchAdvice();
-    }
+    fetchAdvice();
   }, [crop.id]);
 
   const handleSubmitIssue = (e: React.FormEvent) => {
     e.preventDefault();
     if (!issue.trim()) return;
-    if (!isOnline) {
-      alert(
-        "प्रश्न विचारण्यासाठी इंटरनेटची आवश्यकता आहे. तुम्ही सध्या ऑफलाईन आहात.",
-      );
-      return;
-    }
     fetchAdvice(issue);
   };
 
@@ -163,15 +129,15 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs">
-          {isOnline ? (
-            <span className="flex items-center gap-1 text-emerald-400 font-bold bg-emerald-500/10 px-2 py-1 rounded">
-              <Cloud className="w-3.5 h-3.5" />
-              ऑनलाईन
-            </span>
-          ) : (
+          {adviceStatus.showOfflineBadge ? (
             <span className="flex items-center gap-1 text-amber-400 font-bold bg-amber-500/10 px-2 py-1 rounded">
               <WifiOff className="w-3.5 h-3.5" />
               ऑफलाईन (कॅश सक्षम)
+            </span>
+          ) : (
+            <span className="flex items-center gap-1 text-emerald-400 font-bold bg-emerald-500/10 px-2 py-1 rounded">
+              <Cloud className="w-3.5 h-3.5" />
+              ऑनलाईन
             </span>
           )}
         </div>
@@ -195,14 +161,12 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
         {error && (
           <div className="bg-amber-500/10 text-amber-400 p-4 rounded-lg border-l-4 border-amber-500 mb-6 flex flex-col items-start gap-2">
             <p className="text-sm font-medium">{error}</p>
-            {isOnline && (
-              <button
-                onClick={() => fetchAdvice(issue)}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5"
-              >
-                पुन्हा प्रयत्न करा (Retry)
-              </button>
-            )}
+            <button
+              onClick={() => fetchAdvice(issue)}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5"
+            >
+              पुन्हा प्रयत्न करा (Retry)
+            </button>
           </div>
         )}
 
@@ -221,7 +185,7 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
             <div className="prose prose-invert prose-emerald text-sm leading-relaxed text-slate-300 max-w-none w-full markdown-body">
               <Markdown>{advice}</Markdown>
             </div>
-            {!isOnline && (
+            {adviceStatus.showOfflineBadge && (
               <div className="mt-4 p-3 bg-slate-750 rounded-lg text-xs text-slate-400 border border-slate-700/50 flex items-center gap-2">
                 <WifiOff className="w-4 h-4 text-amber-500" />
                 <span>
@@ -238,19 +202,15 @@ export default function AdvisoryView({ crop, onBack, alerts, language }: Props) 
         <form onSubmit={handleSubmitIssue} className="flex gap-2">
           <input
             type="text"
-            placeholder={
-              isOnline
-                ? "पिकाबद्दल एखादी समस्या किंवा प्रश्न विचारा..."
-                : "प्रश्न विचारण्यासाठी ऑनलाईन असणे आवश्यक आहे"
-            }
+            placeholder="पिकाबद्दल एखादी समस्या किंवा प्रश्न विचारा..."
             className="flex-grow px-4 py-3 rounded-lg border border-slate-700 focus:border-emerald-500 outline-none transition bg-slate-800 text-sm text-white placeholder-slate-500 disabled:opacity-50"
             value={issue}
             onChange={(e) => setIssue(e.target.value)}
-            disabled={loading || !isOnline}
+            disabled={adviceStatus.isFetchButtonDisabled}
           />
           <button
             type="submit"
-            disabled={loading || !issue.trim() || !isOnline}
+            disabled={adviceStatus.isFetchButtonDisabled || !issue.trim()}
             className="w-12 h-[46px] bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg flex items-center justify-center transition-all shrink-0"
           >
             {loading ? (
